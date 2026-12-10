@@ -1,0 +1,104 @@
+# PortHub build of Butterscotch (GameMaker runner): opens games PortHub prepares in Internal storage/PortHub.
+# - Manual only (Actions > PortHub > Run workflow). Merges the original project's changes into the porthub branch;
+#   if the PortHub patch no longer merges cleanly, it opens an issue instead.
+# - Builds a signed APK and publishes it as the latest release, which PortHub installs.
+name: PortHub
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: porthub
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  UPSTREAM: https://github.com/ButterscotchRunner/Butterscotch.git
+  UPSTREAM_BRANCH: main
+
+jobs:
+  sync:
+    name: Merge upstream
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone
+        uses: actions/checkout@v4
+        with:
+          ref: porthub
+          fetch-depth: 0
+
+      - name: Merge
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch "$UPSTREAM" "$UPSTREAM_BRANCH"
+          if git merge-base --is-ancestor FETCH_HEAD HEAD; then
+            echo "Already up to date with upstream."
+            exit 0
+          fi
+          git merge --no-edit -m "Merge upstream changes" FETCH_HEAD
+          # Upstream CI stays out of this branch, so pushes here don't run it.
+          git rm -q --ignore-unmatch $(git ls-files .github/workflows | grep -v '/porthub.yml$') || true
+          git diff --cached --quiet || git commit -q -m "Keep upstream CI out of the porthub branch"
+          git push origin HEAD:porthub
+
+      - name: Report a failed merge
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create -R "$GITHUB_REPOSITORY" \
+            --title "Upstream changes no longer merge with the PortHub patch" \
+            --body "The merge from $UPSTREAM ($UPSTREAM_BRANCH) failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. The last release keeps working; merge by hand to resume updates."
+
+  build:
+    name: Build and release
+    needs: sync
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone
+        uses: actions/checkout@v4
+        with:
+          ref: porthub
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+          cache-dependency-path: src/android/frontend/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Build
+        env:
+          KEYSTORE_BASE64: ${{ secrets.PORTHUB_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.PORTHUB_KEYSTORE_PASSWORD }}
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$RUNNER_TEMP/porthub.jks"
+          pw="$(printf '%s' "$KEYSTORE_PASSWORD" | tr -d '\r\n')"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=porthub\nkeyPassword=%s\n' \
+            "$RUNNER_TEMP/porthub.jks" "$pw" "$pw" > "$RUNNER_TEMP/keystore.properties"
+          cd src/android/frontend
+          ./gradlew assembleRelease \
+            -Pbutterscotch.keystoreProperties="$RUNNER_TEMP/keystore.properties" \
+            -Pbutterscotch.versionCode=$((1000 + GITHUB_RUN_NUMBER)) \
+            -Pbutterscotch.versionName="porthub.$GITHUB_RUN_NUMBER"
+          rm -f "$RUNNER_TEMP/porthub.jks" "$RUNNER_TEMP/keystore.properties"
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/butterscotch-porthub.apk"
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="porthub-$GITHUB_RUN_NUMBER"
+          gh release create "$tag" butterscotch-porthub.apk -R "$GITHUB_REPOSITORY" \
+            --target "$(git rev-parse HEAD)" --latest \
+            --title "Butterscotch for PortHub (build $GITHUB_RUN_NUMBER)" \
+            --notes "Butterscotch (GameMaker runner) with PortHub's patch: PortHub starts PortHubLaunchActivity with the path of a game it prepared in Internal storage/PortHub, and Butterscotch imports and runs it after asking once for All files access. Saves go where PortHub says, and the Steam ID PortHub passes names Steam Cloud save folders. Adds GameMaker functions some games need. Installs next to the original app as net.perfectdreams.butterscotch.porthub. Built from $(git rev-parse --short HEAD)."

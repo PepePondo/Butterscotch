@@ -8391,7 +8391,7 @@ static RValue builtin_audio_get_name(VMContext* ctx, RValue* args, MAYBE_UNUSED 
 
     repeat(arrlen(audio->audioGroups), i) {
         DataWin* dw = audio->audioGroups[i];
-        if (dw->sond.count <= (uint32_t) soundIndex) {
+        if (dw == nullptr || dw->sond.count <= (uint32_t) soundIndex) {
             continue;
         } else {
             return RValue_makeString(dw->sond.sounds[soundIndex].name);
@@ -24547,7 +24547,299 @@ static RValue builtin_physics_raycast(VMContext* ctx, RValue* args, int32_t coun
 
 // ===[ REGISTRATION ]===
 
+// ===[ PortHub test additions (Boneraiser Minions) ]===
+static RValue builtin_application_get_position(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
+    Runner* runner = ctx->runner;
+    int32_t gameW = runner->applicationWidth > 0 ? runner->applicationWidth : (int32_t) ctx->dataWin->gen8.defaultWindowWidth;
+    int32_t gameH = runner->applicationHeight > 0 ? runner->applicationHeight : (int32_t) ctx->dataWin->gen8.defaultWindowHeight;
+    int32_t winW = gameW, winH = gameH;
+    if (runner->getWindowSize != nullptr) {
+        int32_t w = 0, h = 0;
+        if (runner->getWindowSize(&w, &h) && w > 0 && h > 0) { winW = w; winH = h; }
+    }
+    int32_t effW, effH;
+    if (gameH > 0 && (gameW * winH) / gameH < winW) { effW = (gameW * winH) / gameH; effH = winH; }
+    else if (gameW > 0) { effW = winW; effH = (gameH * winW) / gameW; }
+    else { effW = winW; effH = winH; }
+    int32_t sx = (winW - effW) / 2, sy = (winH - effH) / 2;
+    GMLArray* out = GMLArray_create(ctx->dataWin, 4);
+    *GMLArray_slot(out, 0) = RValue_makeReal(sx);
+    *GMLArray_slot(out, 1) = RValue_makeReal(sy);
+    *GMLArray_slot(out, 2) = RValue_makeReal(sx + effW);
+    *GMLArray_slot(out, 3) = RValue_makeReal(sy + effH);
+    return RValue_makeArray(out);
+}
+
+static RValue builtin_string_last_pos(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("string_last_pos", 2, RValue_makeReal(0.0));
+    char* needle = RValue_toString(args[0], ctx->runner->dataWin);
+    char* haystack = RValue_toString(args[1], ctx->runner->dataWin);
+    char* last = nullptr;
+    if (needle[0] != '\0') {
+        for (char* p = strstr(haystack, needle); p != nullptr; p = strstr(p + 1, needle)) last = p;
+    }
+    GMLReal result = 0.0;
+    if (last != nullptr) result = (GMLReal) (TextUtils_utf8CodepointCount(haystack, (int32_t) (last - haystack)) + 1);
+    free(haystack);
+    free(needle);
+    return RValue_makeReal(result);
+}
+
+static RValue builtin_event_perform_object(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("event_perform_object", 3, RValue_makeReal(0.0));
+    Instance* inst = ctx->currentCallFrame->self;
+    if (inst == nullptr) return RValue_makeReal(0.0);
+    int32_t objectIndex = RValue_toInt32(args[0]);
+    if (0 > objectIndex || (uint32_t) objectIndex >= ctx->dataWin->objt.count) return RValue_makeReal(0.0);
+    Runner_executeEventFromObject(ctx->runner, inst, ctx->currentCallFrame->other, objectIndex, RValue_toInt32(args[1]), RValue_toInt32(args[2]));
+    return RValue_makeReal(0.0);
+}
+
+static RValue builtin_date_get_day_of_year(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("date_get_day_of_year", 1, RValue_makeUndefined());
+    struct tm parts;
+    if (!dateGetParts(ctx, args[0], &parts)) return RValue_makeReal(NAN);
+    return RValue_makeReal(parts.tm_yday + 1);
+}
+
+static RValue builtin_date_get_week(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("date_get_week", 1, RValue_makeUndefined());
+    struct tm parts;
+    if (!dateGetParts(ctx, args[0], &parts)) return RValue_makeReal(NAN);
+    // GameMaker: week of the year, 0-based, weeks start on Sunday (matches strftime %U)
+    return RValue_makeReal((parts.tm_yday + 7 - parts.tm_wday) / 7);
+}
+
+static RValue builtin_porthub_noop(MAYBE_UNUSED VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
+    return RValue_makeUndefined();
+}
+
+static RValue builtin_porthub_zero(MAYBE_UNUSED VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
+    return RValue_makeReal(0.0);
+}
+
+static RValue builtin_porthub_minus_one(MAYBE_UNUSED VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
+    return RValue_makeReal(-1.0);
+}
+
+// load_csv(filename): every cell is read as a string. Handles quoted fields, "" escapes, CRLF.
+static RValue builtin_load_csv(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("load_csv", 1, RValue_makeReal(-1.0));
+    const char* path = (args[0].type == RVALUE_STRING ? args[0].string : "");
+    FileSystem* fs = ctx->runner->fileSystem;
+    char* text = fs->vtable->readFileText(fs, path);
+    if (text == nullptr) return RValue_makeReal(-1.0);
+
+    // Two passes: first count rows/columns, then fill.
+    char** cells = nullptr; // stb_ds array, row-major with explicit row/col arrays
+    int32_t* cellRow = nullptr;
+    int32_t* cellCol = nullptr;
+    int32_t row = 0, col = 0, maxCols = 0;
+    size_t len = strlen(text);
+    size_t i = 0;
+    if (len >= 3 && (unsigned char) text[0] == 0xEF && (unsigned char) text[1] == 0xBB && (unsigned char) text[2] == 0xBF) i = 3;
+    bool rowHasData = false;
+    while (i <= len) {
+        if (i == len) { if (rowHasData) { row++; } break; }
+        // parse one field
+        char* buf = (char*) safeMalloc(len - i + 1);
+        size_t n = 0;
+        if (text[i] == '"') {
+            i++;
+            while (i < len) {
+                if (text[i] == '"') {
+                    if (i + 1 < len && text[i + 1] == '"') { buf[n++] = '"'; i += 2; }
+                    else { i++; break; }
+                } else buf[n++] = text[i++];
+            }
+            while (i < len && text[i] != ',' && text[i] != '\n' && text[i] != '\r') i++;
+        } else {
+            while (i < len && text[i] != ',' && text[i] != '\n' && text[i] != '\r') buf[n++] = text[i++];
+        }
+        buf[n] = '\0';
+        arrput(cells, buf); arrput(cellRow, row); arrput(cellCol, col);
+        rowHasData = true;
+        col++;
+        if (col > maxCols) maxCols = col;
+        if (i < len && text[i] == ',') { i++; if (i == len) { arrput(cells, safeStrdup("")); arrput(cellRow, row); arrput(cellCol, col); col++; if (col > maxCols) maxCols = col; } continue; }
+        if (i < len && text[i] == '\r') i++;
+        if (i < len && text[i] == '\n') i++;
+        row++; col = 0; rowHasData = false;
+        if (i == len) break;
+    }
+    free(text);
+
+    RValue createArgs[2] = { RValue_makeReal(maxCols), RValue_makeReal(row) };
+    RValue gridId = builtin_ds_grid_create(ctx, createArgs, 2);
+    int32_t count = (int32_t) arrlen(cells);
+    repeat(count, k) {
+        RValue setArgs[4] = { gridId, RValue_makeReal(cellCol[k]), RValue_makeReal(cellRow[k]), RValue_makeString(cells[k]) };
+        builtin_ds_grid_set(ctx, setArgs, 4);
+        free(cells[k]);
+    }
+    arrfree(cells); arrfree(cellRow); arrfree(cellCol);
+    return gridId;
+}
+
+// ---- PortHub additions for Void War (GameMaker 2023+ functions) ----
+static RValue builtin_porthub_empty_array(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
+    return RValue_makeArray(GMLArray_create(ctx->dataWin, 0));
+}
+
+static RValue builtin_array_get_index(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("array_get_index", 2, RValue_makeReal(-1));
+    if (args[0].type != RVALUE_ARRAY || args[0].array == nullptr) return RValue_makeReal(-1);
+    int32_t maxLength = GMLArray_length1D(args[0].array);
+    GMLReal rawOffset = argCount >= 3 ? RValue_toReal(args[2]) : 0;
+    GMLReal rawLength = argCount >= 4 ? RValue_toReal(args[3]) : (GMLReal) maxLength;
+    int32_t offset, loops, step;
+    computeArrayIterationValues(maxLength, rawOffset, rawLength, &offset, &loops, &step);
+    while (loops > 0) {
+        if (offset >= 0 && offset < maxLength && rValuesLooselyEqual(ctx, GMLArray_get(args[0].array, offset), args[1]))
+            return RValue_makeReal(offset);
+        offset += step;
+        loops--;
+    }
+    return RValue_makeReal(-1);
+}
+
+// array_reverse(array, [offset], [length]) -> new array
+static RValue builtin_array_reverse(VMContext* ctx, RValue* args, int32_t argCount) {
+    GMLArray* out = GMLArray_create(ctx->dataWin, 0);
+    if (argCount < 1 || args[0].type != RVALUE_ARRAY || args[0].array == nullptr) return RValue_makeArray(out);
+    int32_t maxLength = GMLArray_length1D(args[0].array);
+    GMLReal rawOffset = argCount >= 2 ? RValue_toReal(args[1]) : 0;
+    GMLReal rawLength = argCount >= 3 ? RValue_toReal(args[2]) : (GMLReal) maxLength;
+    int32_t offset, loops, step;
+    computeArrayIterationValues(maxLength, rawOffset, rawLength, &offset, &loops, &step);
+    int32_t* idx = nullptr;
+    while (loops > 0) {
+        if (offset >= 0 && offset < maxLength) arrput(idx, offset);
+        offset += step;
+        loops--;
+    }
+    for (int32_t i = (int32_t) arrlen(idx) - 1; i >= 0; i--)
+        GMLArray_add(out, RValue_makeIndependent(GMLArray_get(args[0].array, idx[i])));
+    arrfree(idx);
+    return RValue_makeArray(out);
+}
+
+static RValue builtin_script_exists(VMContext* ctx, RValue* args, int32_t argCount) {
+    if (argCount < 1) return RValue_makeBool(false);
+    if (args[0].type == RVALUE_METHOD) return RValue_makeBool(true);
+    int32_t idx = RValue_toInt32(args[0]);
+    return RValue_makeBool(idx >= 0 && (uint32_t) idx < ctx->dataWin->scpt.count && ctx->dataWin->scpt.scripts[idx].present);
+}
+
+static RValue builtin_script_get_name(VMContext* ctx, RValue* args, int32_t argCount) {
+    if (argCount < 1) return RValue_makeOwnedString(safeStrdup("<undefined>"));
+    int32_t idx = RValue_toInt32(args[0]);
+    if (idx >= 0 && (uint32_t) idx < ctx->dataWin->scpt.count && ctx->dataWin->scpt.scripts[idx].name != nullptr)
+        return RValue_makeOwnedString(safeStrdup(ctx->dataWin->scpt.scripts[idx].name));
+    return RValue_makeOwnedString(safeStrdup("<undefined>"));
+}
+
+// No real delete in the var hashmap: set to undefined (exists() still reports true).
+static RValue builtin_variable_struct_remove(VMContext* ctx, RValue* args, int32_t argCount) {
+    if (argCount < 2 || args[0].type != RVALUE_STRUCT || args[0].structInst == nullptr || args[1].type != RVALUE_STRING)
+        return RValue_makeUndefined();
+    int32_t varId = VM_getOrAllocateVarID(ctx, args[1].string);
+    RValue* slot = IntRValueHashMap_findSlot(&args[0].structInst->selfVars, varId);
+    if (slot != nullptr) { RValue_free(slot); *slot = RValue_makeUndefined(); }
+    return RValue_makeUndefined();
+}
+
+static void porthubJsonValue(VMContext* ctx, JsonWriter* w, RValue v, bool fm, int depth) {
+    if (depth > 64) { JsonWriter_null(w); return; }
+    if (v.type == RVALUE_STRUCT && v.structInst != nullptr) {
+        Instance* s = v.structInst;
+        JsonWriter_beginObject(w);
+        repeat(s->selfVars.capacity, i) {
+            IntRValueEntry e = s->selfVars.entries[i];
+            if (e.key == INT_RVALUE_HASHMAP_EMPTY_KEY) continue;
+            if (e.value.type == RVALUE_METHOD) continue;
+            char* name = VM_getVariableNameByVarId(ctx, e.key);
+            if (name == nullptr) continue;
+            JsonWriter_key(w, name);
+            porthubJsonValue(ctx, w, e.value, fm, depth + 1);
+        }
+        JsonWriter_endObject(w);
+    } else if (v.type == RVALUE_ARRAY && v.array != nullptr) {
+        JsonWriter_beginArray(w);
+        int32_t n = GMLArray_length1D(v.array);
+        repeat(n, i) {
+            RValue* slot = GMLArray_slot(v.array, i);
+            porthubJsonValue(ctx, w, slot != nullptr ? *slot : RValue_makeUndefined(), fm, depth + 1);
+        }
+        JsonWriter_endArray(w);
+    } else {
+        jsonEncodeValue(w, v, fm, ctx->dataWin);
+    }
+}
+
+static RValue builtin_json_stringify(VMContext* ctx, RValue* args, int32_t argCount) {
+    if (argCount < 1) return RValue_makeOwnedString(safeStrdup("null"));
+    bool fm = DataWin_isVersionAtLeast(ctx->dataWin, 2023, 2, 0, 0);
+    JsonWriter w = JsonWriter_create();
+    porthubJsonValue(ctx, &w, args[0], fm, 0);
+    char* out = JsonWriter_copyOutput(&w);
+    JsonWriter_free(&w);
+    return RValue_makeOwnedString(out);
+}
+
+// steam_get_user_steam_id: PortHub's launcher passes the player's SteamID64 (PORTHUB_STEAM_ID), so games that keep
+// saves under <steamid>/ (as Steam Cloud stores them) find the cloud saves PortHub downloaded.
+static RValue builtin_porthub_steam_id(MAYBE_UNUSED VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
+    const char* id = getenv("PORTHUB_STEAM_ID");
+    if (id == nullptr || id[0] == '\0') return RValue_makeUndefined();
+    return RValue_makeInt64((int64_t) strtoll(id, nullptr, 10));
+}
+
+static void PortHub_registerExtra(VMContext* ctx) {
+    VM_registerBuiltin(ctx, "steam_get_user_steam_id", builtin_porthub_steam_id);
+    VM_registerBuiltin(ctx, "FS_set_gm_save_area", builtin_porthub_noop);
+    VM_registerBuiltin(ctx, "FS_set_working_directory", builtin_porthub_noop);
+    VM_registerBuiltin(ctx, "array_get_index", builtin_array_get_index);
+    VM_registerBuiltin(ctx, "array_reverse", builtin_array_reverse);
+    VM_registerBuiltin(ctx, "script_exists", builtin_script_exists);
+    VM_registerBuiltin(ctx, "script_get_name", builtin_script_get_name);
+    VM_registerBuiltin(ctx, "variable_struct_remove", builtin_variable_struct_remove);
+    VM_registerBuiltin(ctx, "struct_remove", builtin_variable_struct_remove);
+    VM_registerBuiltin(ctx, "json_stringify", builtin_json_stringify);
+    VM_registerBuiltin(ctx, "ds_list_set_post", builtin_ds_list_set);
+    VM_registerBuiltin(ctx, "is_handle", builtin_porthub_zero);
+    VM_registerBuiltin(ctx, "is_ptr", builtin_porthub_zero);
+    VM_registerBuiltin(ctx, "audio_sound_loop", builtin_porthub_noop);
+    VM_registerBuiltin(ctx, "audio_sound_get_loop", builtin_porthub_zero);
+    VM_registerBuiltin(ctx, "url_open", builtin_porthub_noop);
+    VM_registerBuiltin(ctx, "asset_has_tags", builtin_porthub_zero);
+    VM_registerBuiltin(ctx, "asset_has_any_tag", builtin_porthub_zero);
+    VM_registerBuiltin(ctx, "asset_get_tags", builtin_porthub_empty_array);
+    VM_registerBuiltin(ctx, "tag_get_assets", builtin_porthub_empty_array);
+    VM_registerBuiltin(ctx, "tag_get_asset_ids", builtin_porthub_empty_array);
+    VM_registerBuiltin(ctx, "mp_grid_add_instances", builtin_porthub_noop);
+    VM_registerBuiltin(ctx, "instance_position_list", builtin_porthub_zero);
+    VM_registerBuiltin(ctx, "application_get_position", builtin_application_get_position);
+    VM_registerBuiltin(ctx, "string_last_pos", builtin_string_last_pos);
+    VM_registerBuiltin(ctx, "event_perform_object", builtin_event_perform_object);
+    VM_registerBuiltin(ctx, "date_get_day_of_year", builtin_date_get_day_of_year);
+    VM_registerBuiltin(ctx, "date_get_week", builtin_date_get_week);
+    VM_registerBuiltin(ctx, "load_csv", builtin_load_csv);
+    VM_registerBuiltin(ctx, "display_reset", builtin_porthub_noop);
+    VM_registerBuiltin(ctx, "font_enable_sdf", builtin_porthub_noop);
+    VM_registerBuiltin(ctx, "font_add", builtin_porthub_minus_one);
+    VM_registerBuiltin(ctx, "screen_save", builtin_porthub_noop);
+    VM_registerBuiltin(ctx, "show_message", builtin_porthub_noop);
+    VM_registerBuiltin(ctx, "window_enable_borderless_fullscreen", builtin_porthub_noop);
+    VM_registerBuiltin(ctx, "window_set_showborder", builtin_porthub_noop);
+    VM_registerBuiltin(ctx, "window_get_showborder", builtin_porthub_zero);
+    VM_registerBuiltin(ctx, "window_mouse_set", builtin_porthub_noop);
+    VM_registerBuiltin(ctx, "window_mouse_get_x", builtin_porthub_zero);
+    VM_registerBuiltin(ctx, "window_mouse_get_y", builtin_porthub_zero);
+}
+
 void VMBuiltins_registerAll(VMContext* ctx) {
+    PortHub_registerExtra(ctx);
     requireMessage(!ctx->registeredBuiltinFunctions, "Attempting to register all VMBuiltins, but it was already registered!");
     ctx->registeredBuiltinFunctions = true;
 #ifdef ENABLE_FMOD

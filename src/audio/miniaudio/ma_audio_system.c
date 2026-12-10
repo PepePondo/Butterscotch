@@ -191,7 +191,7 @@ static void maDestroy(AudioSystem* audio) {
     // Free loaded audio groups. The main data.win is owned by the caller, so skip index 0.
     if (arrlen(ma->base.audioGroups) > 1) {
         for (int32_t i = 1; i < (int32_t) arrlen(ma->base.audioGroups); i++) {
-            DataWin_free(ma->base.audioGroups[i]);
+            if (ma->base.audioGroups[i] != nullptr) DataWin_free(ma->base.audioGroups[i]);
         }
     }
     arrfree(ma->base.audioGroups);
@@ -298,7 +298,7 @@ static int32_t maPlaySound(AudioSystem* audio, int32_t soundIndex, int32_t prior
 
         if (inAudo) {
             // Embedded audio: decode from AUDO chunk memory
-            if (0 > sound->audioFile || (uint32_t) sound->audioFile >= ma->base.audioGroups[sound->audioGroup]->audo.count) {
+            if (0 > sound->audioFile || sound->audioGroup >= arrlen(ma->base.audioGroups) || ma->base.audioGroups[sound->audioGroup] == nullptr || (uint32_t) sound->audioFile >= ma->base.audioGroups[sound->audioGroup]->audo.count) {
                 logWarn("Audio: Invalid audio file index %d for sound '%s'\n", sound->audioFile, sound->name);
                 return -1;
             }
@@ -827,7 +827,7 @@ static float maGetSoundLength(AudioSystem* audio, int32_t soundOrInstance) {
     ma_decoder decoder;
     ma_result decResult;
     if (inAudo) {
-        if (0 > sound->audioFile || (uint32_t) sound->audioFile >= ma->base.audioGroups[sound->audioGroup]->audo.count) return 0.0f;
+        if (0 > sound->audioFile || sound->audioGroup >= arrlen(ma->base.audioGroups) || ma->base.audioGroups[sound->audioGroup] == nullptr || (uint32_t) sound->audioFile >= ma->base.audioGroups[sound->audioGroup]->audo.count) return 0.0f;
         DataWin* audioGroup = ma->base.audioGroups[sound->audioGroup];
         DataWin_loadAudoIfNeeded(audioGroup, (uint32_t)sound->audioFile);
         AudioEntry* entry = &audioGroup->audo.entries[sound->audioFile];
@@ -878,7 +878,14 @@ static void maSetGroupGain(AudioSystem* audio, int32_t groupIndex, float gain, u
     }
 }
 
+// PortHub: keep audioGroups indexed by group id (groups can load in any order)
+static void porthubSetGroup(AudioSystem* audio, int32_t groupIndex, DataWin* dw) {
+    while (arrlen(audio->audioGroups) <= groupIndex) arrput(audio->audioGroups, nullptr);
+    audio->audioGroups[groupIndex] = dw;
+}
+
 static void maGroupLoad(AudioSystem* audio, int32_t groupIndex) {
+    if (groupIndex > 0 && groupIndex < arrlen(audio->audioGroups) && audio->audioGroups[groupIndex] != nullptr) return;
     if (groupIndex > 0 && audio->dw->agrp.count > (uint32_t) groupIndex) {
         AudioGroup* audioGroupEntry = &audio->dw->agrp.audioGroups[groupIndex];
 
@@ -900,7 +907,7 @@ static void maGroupLoad(AudioSystem* audio, int32_t groupIndex) {
             logWarn("Audio: Wanted to load Audio Group %d, but Audio Group %d does not exist in the file system!\n", groupIndex, groupIndex);
             free(buf);
             DataWin* dw = (DataWin *)safeCalloc(1, sizeof(DataWin));
-            arrput(audio->audioGroups, dw);
+            porthubSetGroup(audio, groupIndex, dw);
             return;
         }
 
@@ -910,7 +917,7 @@ static void maGroupLoad(AudioSystem* audio, int32_t groupIndex) {
         if (audio->dw->mappedFile)
             options.loadType = DATAWINLOADTYPE_MAP_FILE;
         DataWin *audioGroup = DataWin_parse(((MaAudioSystem*)audio)->fileSystem->vtable->resolvePath(((MaAudioSystem*)audio)->fileSystem, buf), options);
-        arrput(audio->audioGroups, audioGroup);
+        if (groupIndex < arrlen(audio->audioGroups) && audio->audioGroups[groupIndex] != nullptr) { DataWin_free(audioGroup); } else porthubSetGroup(audio, groupIndex, audioGroup);
         free(buf);
     } else {
         logWarn("Audio: Wanted to load Audio Group %d, but Audio Group %d does not exist in the AGPR!\n", groupIndex, groupIndex);
@@ -918,7 +925,7 @@ static void maGroupLoad(AudioSystem* audio, int32_t groupIndex) {
 }
 
 static bool maGroupIsLoaded(MAYBE_UNUSED AudioSystem* audio, MAYBE_UNUSED int32_t groupIndex) {
-    return (arrlen(audio->audioGroups) > groupIndex);
+    return (arrlen(audio->audioGroups) > groupIndex && audio->audioGroups[groupIndex] != nullptr);
 }
 
 // ===[ Audio Streams ]===

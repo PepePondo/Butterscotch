@@ -37,7 +37,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "net.perfectdreams.butterscotch"
+        applicationId = "net.perfectdreams.butterscotch.porthub"
         minSdk = 24
         targetSdk = 36
         versionCode = (findProperty("butterscotch.versionCode") as String?)?.toInt() ?: 32

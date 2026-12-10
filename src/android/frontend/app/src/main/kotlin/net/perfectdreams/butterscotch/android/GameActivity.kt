@@ -113,7 +113,9 @@ class GameActivity : ComponentActivity() {
             return
         }
         val wadFile = gameLibrary.wadPath(entry)
-        val savesDir = gameLibrary.savesDir(entry).apply { mkdirs() }
+        // PortHub: saves in a shared folder it names (survives reinstalls; Steam Cloud saves land there)
+        val savesDir = (intent.getStringExtra(EXTRA_PORTHUB_SAVES_DIR)?.let { File(it) } ?: gameLibrary.savesDir(entry)).apply { mkdirs() }
+        intent.getStringExtra(EXTRA_PORTHUB_STEAM_ID)?.let { runCatching { android.system.Os.setenv("PORTHUB_STEAM_ID", it, true) } }
         if (!wadFile.exists()) {
             Log.e(TAG, "WAD file missing at $wadFile (library entry is stale)")
             finish()
@@ -590,5 +592,7 @@ class GameActivity : ComponentActivity() {
     companion object {
         private const val TAG = "GameActivity"
         const val EXTRA_GAME_ID = "net.perfectdreams.butterscotch.android.EXTRA_GAME_ID"
+        const val EXTRA_PORTHUB_SAVES_DIR = "porthub_saves_dir"
+        const val EXTRA_PORTHUB_STEAM_ID = "porthub_steam_id"
     }
 }
