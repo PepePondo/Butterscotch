@@ -10,6 +10,20 @@ import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.widget.TextView
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import net.perfectdreams.butterscotch.android.layouts.GamepadElement
+import net.perfectdreams.butterscotch.android.layouts.GamepadLayout
+import net.perfectdreams.butterscotch.android.layouts.LayoutLibrary
 import net.perfectdreams.butterscotch.android.library.GameEntry
 import java.io.File
 import java.util.UUID
@@ -22,6 +36,10 @@ import kotlin.concurrent.thread
  *  - porthub_saves_path: save folder (optional; default <game folder>/Saves), kept outside the app so saves
  *    survive a reinstall and Steam Cloud saves PortHub downloads land where the game reads them
  *  - porthub_steam_id: the player's SteamID64 (optional), returned by steam_get_user_steam_id
+ *  - porthub_layout: the game's on-screen controls (optional), a JSON list of layout elements as in Butterscotch's
+ *    layout files; id, opacity, label and trigger may be left out. Replaces the default layout for this game
+ *    (a layout the player picked themselves is kept)
+ *  - porthub_pad_mouse: the controller drives the mouse (optional), for games played with the mouse
  *
  * The first launch copies the game into Butterscotch's library like a normal import; later launches go straight
  * in, and a changed data.win (game update) is copied again over the same entry.
@@ -66,7 +84,7 @@ class PortHubLaunchActivity : Activity() {
         working = true
         status.text = "Preparing the game…"
         thread(name = "porthub-launch") {
-            val result = runCatching { prepare(gameDir) }
+            val result = runCatching { prepare(gameDir).also { id -> runCatching { applyLayout(id, gameDir) }.onFailure { Log.w(TAG, "Couldn't apply PortHub's layout", it) } } }
             runOnUiThread {
                 result.onSuccess { id -> launch(id, gameDir) }
                     .onFailure {
@@ -112,6 +130,36 @@ class PortHubLaunchActivity : Activity() {
         }
         prefs.edit().putString("id:$key", id.toString()).putString("stamp:$key", stamp).apply()
         return id
+    }
+
+    /** Puts PortHub's on-screen controls for this game in the layout library and picks them for the game. */
+    private fun applyLayout(id: UUID, gameDir: File) {
+        val raw = intent.getStringExtra(EXTRA_LAYOUT)?.takeIf { it.isNotBlank() } ?: return
+        val layoutId = UUID.nameUUIDFromBytes("porthub-layout:${gameDir.canonicalPath}".toByteArray())
+        val elements = Json.parseToJsonElement(raw).jsonArray.mapIndexed { i, element ->
+            val o = element.jsonObject.toMutableMap()
+            o.putIfAbsent("id", JsonPrimitive(UUID.nameUUIDFromBytes("$layoutId:$i".toByteArray()).toString()))
+            o.putIfAbsent("opacity", JsonPrimitive(1.0))
+            if (o["type"]?.jsonPrimitive?.content == "Key") {
+                o.putIfAbsent("label", JsonNull)
+                o.putIfAbsent("trigger", buildJsonObject { put("type", "Press") })
+            }
+            JsonObject(o)
+        }
+        val layout = GamepadLayout(
+            id = layoutId,
+            fancyName = "PortHub: " + (intent.getStringExtra(EXTRA_TITLE) ?: gameDir.name),
+            orientation = GamepadLayout.GamepadTargetOrientation.LANDSCAPE,
+            elements = layoutJson.decodeFromJsonElement(ListSerializer(GamepadElement.serializer()), JsonArray(elements)),
+        )
+        val layouts = Libraries.loadLayoutLibrary(applicationContext)
+        val library = Libraries.loadGameLibrary(applicationContext)
+        runOnUiThreadBlocking {
+            layouts.upsert(layout)
+            val entry = library.findById(id)
+            if (entry != null && (entry.landscapeLayout == LayoutLibrary.DEFAULT_LANDSCAPE_LAYOUT || entry.landscapeLayout == layoutId))
+                library.update(id) { it.copy(landscapeLayout = layoutId) }
+        }
     }
 
     private fun copyFolder(src: File, dest: File, skip: File) {
@@ -167,5 +215,7 @@ class PortHubLaunchActivity : Activity() {
         const val EXTRA_TITLE = "porthub_title"
         const val EXTRA_SAVES_PATH = "porthub_saves_path"
         const val EXTRA_STEAM_ID = "porthub_steam_id"
+        const val EXTRA_LAYOUT = "porthub_layout"
+        private val layoutJson = Json { ignoreUnknownKeys = true }
     }
 }
