@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
+import net.perfectdreams.butterscotch.android.layouts.Gamepad
 import net.perfectdreams.butterscotch.android.layouts.GmlMouseButton
 import net.perfectdreams.butterscotch.android.library.GameEntry
 import net.perfectdreams.butterscotch.android.shaders.BlitShader
@@ -45,6 +46,11 @@ class ButterscotchDroidRunner(
     val isPlus: Boolean
 ) {
     companion object {
+        private const val PAD_MOUSE_DEADZONE = 0.2f
+        /** Game heights per second at full tilt. */
+        private const val PAD_MOUSE_SPEED = 1.2f
+        private const val PAD_MOUSE_DPAD_SPEED = 0.5f
+
         private const val TAG = "ButterscotchDroidRunner"
 
         private val glExec = Executors.newSingleThreadExecutor { Thread(it, "ButterscotchGLRender") }
@@ -62,6 +68,15 @@ class ButterscotchDroidRunner(
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     val gamepadRouter = GamepadRouter(this)
+
+    // PortHub: for mouse-only games, the controller drives the mouse (stick or d-pad move the cursor, A clicks,
+    // B right-clicks). Those inputs then don't reach the game as gamepad input. Render thread only.
+    var padMouse = false
+    private var padCursorX = 0.5f
+    private var padCursorY = 0.5f
+    private var padStickX = 0f
+    private var padStickY = 0f
+    private val padDpad = BooleanArray(4)
     val keyboardRouter = KeyboardRouter(this)
     var fastForwardSpeed = 1.0f
     var surfaceSize = IntSize.Zero
@@ -172,6 +187,7 @@ class ButterscotchDroidRunner(
 
                     ButterscotchNative.beginFrame()
                     drainPendingInput()
+                    stepPadMouse(deltaTimeSeconds)
                     val stepStatus = ButterscotchNative.stepAndDraw(renderW, renderH, deltaTimeSeconds)
 
                     when (stepStatus) {
@@ -364,8 +380,8 @@ class ButterscotchDroidRunner(
             when (event) {
                 is InputEvent.Key -> if (event.isDown) ButterscotchNative.onKeyDown(event.code) else ButterscotchNative.onKeyUp(event.code)
                 is InputEvent.Char -> ButterscotchNative.onCharacter(event.codePoint)
-                is InputEvent.GamepadButton -> ButterscotchNative.gamepadButton(event.device, event.button, event.isDown)
-                is InputEvent.GamepadAxis -> ButterscotchNative.gamepadAxis(event.device, event.axis, event.value)
+                is InputEvent.GamepadButton -> if (!padMouseButton(event.button, event.isDown)) ButterscotchNative.gamepadButton(event.device, event.button, event.isDown)
+                is InputEvent.GamepadAxis -> if (!padMouseAxis(event.axis, event.value)) ButterscotchNative.gamepadAxis(event.device, event.axis, event.value)
                 is InputEvent.GamepadConnected -> ButterscotchNative.gamepadConnected(event.device, event.name)
                 is InputEvent.GamepadDisconnected -> ButterscotchNative.gamepadDisconnected(event.device)
                 is InputEvent.MousePosition -> {
@@ -373,10 +389,62 @@ class ButterscotchDroidRunner(
                     val gameX = if (renderW > 0) (event.x * egl.width - renderX) / renderW else event.x
                     val gameY = if (renderH > 0) (event.y * egl.height - renderY) / renderH else event.y
                     ButterscotchNative.setNormalizedCursorPosition(gameX, gameY)
+                    padCursorX = gameX.coerceIn(0f, 1f)
+                    padCursorY = gameY.coerceIn(0f, 1f)
                 }
                 is InputEvent.MouseButton -> ButterscotchNative.setMouseButtonState(event.button.id, event.isDown)
             }
         }
+    }
+
+    private fun padMouseButton(button: Int, isDown: Boolean): Boolean {
+        if (!padMouse) return false
+        when (button) {
+            Gamepad.Button.FACE1.index -> ButterscotchNative.setMouseButtonState(GmlMouseButton.LEFT_BUTTON.id, isDown)
+            Gamepad.Button.FACE2.index -> ButterscotchNative.setMouseButtonState(GmlMouseButton.RIGHT_BUTTON.id, isDown)
+            Gamepad.Button.DPAD_UP.index -> padDpad[0] = isDown
+            Gamepad.Button.DPAD_DOWN.index -> padDpad[1] = isDown
+            Gamepad.Button.DPAD_LEFT.index -> padDpad[2] = isDown
+            Gamepad.Button.DPAD_RIGHT.index -> padDpad[3] = isDown
+            else -> return false
+        }
+        return true
+    }
+
+    private fun padMouseAxis(axis: Int, value: Float): Boolean {
+        if (!padMouse) return false
+        when (axis) {
+            0 -> padStickX = value
+            1 -> padStickY = value
+            else -> return false
+        }
+        return true
+    }
+
+    /** Moves the cursor by the stick and d-pad held this frame. Render thread, after [drainPendingInput]. */
+    fun stepPadMouse(deltaTimeSeconds: Float) {
+        if (!padMouse) return
+        var dx = 0f
+        var dy = 0f
+        val magnitude = kotlin.math.sqrt(padStickX * padStickX + padStickY * padStickY)
+        if (magnitude > PAD_MOUSE_DEADZONE) {
+            // Slow near the centre for precise aiming, fast at the edge
+            val t = ((magnitude - PAD_MOUSE_DEADZONE) / (1f - PAD_MOUSE_DEADZONE)).coerceIn(0f, 1f)
+            val speed = PAD_MOUSE_SPEED * t * t / magnitude
+            dx += padStickX * speed
+            dy += padStickY * speed
+        }
+        if (padDpad[0]) dy -= PAD_MOUSE_DPAD_SPEED
+        if (padDpad[1]) dy += PAD_MOUSE_DPAD_SPEED
+        if (padDpad[2]) dx -= PAD_MOUSE_DPAD_SPEED
+        if (padDpad[3]) dx += PAD_MOUSE_DPAD_SPEED
+        if (dx == 0f && dy == 0f) return
+        val dt = deltaTimeSeconds.coerceIn(0f, 0.1f)
+        // Same speed both ways on screen: the game rect is wider than tall
+        val aspect = if (renderW > 0 && renderH > 0) renderW.toFloat() / renderH else 1f
+        padCursorX = (padCursorX + dx * dt / aspect).coerceIn(0f, 1f)
+        padCursorY = (padCursorY + dy * dt).coerceIn(0f, 1f)
+        ButterscotchNative.setNormalizedCursorPosition(padCursorX, padCursorY)
     }
 
     fun prepare() {

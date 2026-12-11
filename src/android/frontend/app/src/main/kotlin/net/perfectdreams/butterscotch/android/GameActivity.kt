@@ -142,6 +142,7 @@ class GameActivity : ComponentActivity() {
             true
         )
         this.butterscotchRunner = butterscotchRunner
+        butterscotchRunner.padMouse = intent.getBooleanExtra(EXTRA_PORTHUB_PAD_MOUSE, false)
 
         setContent {
             ButterscotchAndroidTheme {
@@ -594,5 +595,7 @@ class GameActivity : ComponentActivity() {
         const val EXTRA_GAME_ID = "net.perfectdreams.butterscotch.android.EXTRA_GAME_ID"
         const val EXTRA_PORTHUB_SAVES_DIR = "porthub_saves_dir"
         const val EXTRA_PORTHUB_STEAM_ID = "porthub_steam_id"
+        /** PortHub: the controller drives the mouse, for games played with the mouse. */
+        const val EXTRA_PORTHUB_PAD_MOUSE = "porthub_pad_mouse"
     }
 }

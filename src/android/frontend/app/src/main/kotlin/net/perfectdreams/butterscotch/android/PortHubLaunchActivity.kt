@@ -138,6 +138,7 @@ class PortHubLaunchActivity : Activity() {
                 .putExtra(GameActivity.EXTRA_GAME_ID, id.toString())
                 .putExtra(GameActivity.EXTRA_PORTHUB_SAVES_DIR, saves.absolutePath)
                 .apply { steamId(saves)?.let { putExtra(GameActivity.EXTRA_PORTHUB_STEAM_ID, it) } }
+                .putExtra(GameActivity.EXTRA_PORTHUB_PAD_MOUSE, intent.getBooleanExtra(GameActivity.EXTRA_PORTHUB_PAD_MOUSE, false))
         )
         finish()
     }
