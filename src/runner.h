@@ -717,6 +717,8 @@ struct Runner {
     // Each call pushes its snapshot (append) and pops on normal loop exit; nesting is safe because pushes/pops are LIFO and outer ranges stay untouched under newer pushes.
     Instance** instanceSnapshots;
     RuntimeSequence** sequenceSnapshots;
+    SequenceAssetView* sequenceAssetViews; // stb_ds hash map
+    char** sequenceTexts; // texts that scripts put into keyframes
     SequenceEvent* sequenceEvents;
     SpatialGrid* spatialGrid;
     uint32_t collisionQueryCounter;

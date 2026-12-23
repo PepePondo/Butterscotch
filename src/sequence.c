@@ -12,6 +12,7 @@ typedef struct {
     PreprocessedText text;
     int32_t wrapWidth;
     bool textPrepared;
+    const char* preparedFrom;
 } SequenceChannelState;
 
 typedef struct {
@@ -31,6 +32,9 @@ struct SequenceNode {
     bool visible;
     Matrix4f matrix;
     SequenceValues values;
+    Instance* view; // the "active track" scripts see
+    float viewGain, forcedGain;
+    bool gainForced;
 };
 
 struct SequenceEvent {
@@ -289,6 +293,7 @@ static void freeNodes(RuntimeSequence* seq, SequenceNode* nodes, uint32_t count)
             PreprocessedText_free(state->text);
         }
         free(node->states);
+        if (node->view != nullptr) Instance_structDecRef(node->view);
     }
     free(nodes);
 }
@@ -296,6 +301,7 @@ static void freeNodes(RuntimeSequence* seq, SequenceNode* nodes, uint32_t count)
 void Sequence_release(RuntimeSequence* seq) {
     if (seq == nullptr || --seq->references != 0) return;
     if (seq->nodes != nullptr) freeNodes(seq, seq->nodes, seq->asset->trackCount);
+    if (seq->view != nullptr) Instance_structDecRef(seq->view);
     free(seq);
 }
 
@@ -541,6 +547,7 @@ static void evaluateNodes(RuntimeSequence* seq, SequenceNode* nodes, uint32_t co
         node->visible = parentVisible && track->visible;
         node->values = evaluateValues(seq, track, head);
         repeat(4, c) node->values.color[c] *= parentColor[c];
+        if (node->gainForced) node->values.gain = node->forcedGain;
         int32_t selected = activeKey(track, head, seq->asset->length);
         node->activeKey = selected;
         const SequenceKeyframe* key = selected >= 0 ? &track->keyframes[selected] : nullptr;
@@ -674,6 +681,306 @@ static void evaluateRoot(RuntimeSequence* seq, float previous, SequenceEvent** e
     seq->transformDirty = false;
 }
 
+// ===[ What scripts see of a sequence ]===
+
+// GameMaker's seqtracktype_* numbers
+static int32_t trackTypeNumber(SequenceTrackType type) {
+    switch (type) {
+        case SEQUENCE_TRACK_GRAPHIC: return 1;
+        case SEQUENCE_TRACK_AUDIO: return 2;
+        case SEQUENCE_TRACK_REAL: return 3;
+        case SEQUENCE_TRACK_COLOR: return 4;
+        case SEQUENCE_TRACK_BOOL: return 5;
+        case SEQUENCE_TRACK_STRING: return 6;
+        case SEQUENCE_TRACK_SEQUENCE: return 7;
+        case SEQUENCE_TRACK_CLIP_MASK: return 8;
+        case SEQUENCE_TRACK_CLIP_MASK_MASK: return 9;
+        case SEQUENCE_TRACK_CLIP_MASK_SUBJECT: return 10;
+        case SEQUENCE_TRACK_GROUP: return 11;
+        case SEQUENCE_TRACK_SPRITE_FRAMES: return 13;
+        case SEQUENCE_TRACK_INSTANCE: return 14;
+        case SEQUENCE_TRACK_MESSAGE: return 15;
+        case SEQUENCE_TRACK_MOMENT: return 16;
+        case SEQUENCE_TRACK_TEXT: return 17;
+        case SEQUENCE_TRACK_PARTICLE: return 18;
+    }
+    return 0;
+}
+
+static void viewSetReal(Runner* runner, Instance* view, const char* name, GMLReal value) {
+    VM_structSet(runner->vmContext, view, name, RValue_makeReal(value), -1);
+}
+
+static void viewSetString(Runner* runner, Instance* view, const char* name, const char* value) {
+    VM_structSetAndFreeVal(runner->vmContext, view, name, RValue_makeOwnedString(safeStrdup(value != nullptr ? value : "")), -1);
+}
+
+static void viewSetStruct(Runner* runner, Instance* view, const char* name, Instance* value) {
+    VM_structSet(runner->vmContext, view, name, value != nullptr ? RValue_makeStructWeak(value) : RValue_makeReal(-1.0), -1);
+}
+
+static float viewGetReal(Runner* runner, Instance* view, const char* name, float fallback) {
+    RValue value = VM_structGetVariableByVarName(runner->vmContext, view, name, -1);
+    float result = value.type == RVALUE_UNDEFINED ? fallback : (float)RValue_toReal(value);
+    RValue_free(&value);
+    return result;
+}
+
+static Instance* findAssetView(Runner* runner, const void* key) {
+    ptrdiff_t known = hmgeti(runner->sequenceAssetViews, key);
+    return known >= 0 ? runner->sequenceAssetViews[known].value : nullptr;
+}
+
+// Creates the struct for "key"; it lives as long as the runner.
+static Instance* newAssetView(Runner* runner, const void* key) {
+    Instance* view = Runner_createStruct(runner);
+    Instance_structIncRef(view);
+    hmput(runner->sequenceAssetViews, key, view);
+    return view;
+}
+
+static RValue keyframesView(Runner* runner, SequenceTrackType type, const SequenceKeyframe* keys, uint32_t count) {
+    RValue array = RValue_makeArray(GMLArray_create(runner->dataWin, 0));
+    repeat(count, k) {
+        const SequenceKeyframe* key = &keys[k];
+        Instance* keyView = newAssetView(runner, key);
+        viewSetReal(runner, keyView, "frame", key->key);
+        viewSetReal(runner, keyView, "length", key->length);
+        VM_structSet(runner->vmContext, keyView, "stretch", RValue_makeBool(key->stretch), -1);
+        VM_structSet(runner->vmContext, keyView, "disabled", RValue_makeBool(key->disabled), -1);
+        RValue channels = RValue_makeArray(GMLArray_create(runner->dataWin, 0));
+        for (uint32_t c = 0; c < key->channelCount; c++) {
+            const SequenceChannel* channel = &key->channels[c];
+            Instance* view = Runner_createStruct(runner);
+            viewSetReal(runner, view, "channel", channel->id);
+            switch (type) {
+                case SEQUENCE_TRACK_GRAPHIC: viewSetReal(runner, view, "spriteIndex", channel->integer); break;
+                case SEQUENCE_TRACK_INSTANCE: viewSetReal(runner, view, "objectIndex", channel->integer); break;
+                case SEQUENCE_TRACK_AUDIO:
+                    viewSetReal(runner, view, "soundIndex", channel->integer);
+                    viewSetReal(runner, view, "emitterIndex", -1);
+                    viewSetReal(runner, view, "playbackMode", channel->audioMode);
+                    break;
+                case SEQUENCE_TRACK_SEQUENCE: viewSetStruct(runner, view, "sequence", Sequence_getAssetView(runner, channel->integer)); break;
+                case SEQUENCE_TRACK_TEXT:
+                    viewSetString(runner, view, "text", channel->text);
+                    VM_structSet(runner->vmContext, view, "wrap", RValue_makeBool(channel->wrap), -1);
+                    viewSetReal(runner, view, "alignmentH", channel->alignment & 0xFF);
+                    viewSetReal(runner, view, "alignmentV", (channel->alignment >> 8) & 0xFF);
+                    viewSetReal(runner, view, "fontIndex", channel->fontIndex);
+                    break;
+                case SEQUENCE_TRACK_STRING: viewSetString(runner, view, "value", channel->text); break;
+                case SEQUENCE_TRACK_REAL: viewSetReal(runner, view, "value", channel->real); break;
+                case SEQUENCE_TRACK_BOOL: VM_structSet(runner->vmContext, view, "value", RValue_makeBool(channel->integer != 0), -1); break;
+                case SEQUENCE_TRACK_COLOR: viewSetReal(runner, view, "color", (uint32_t)channel->integer); break;
+                case SEQUENCE_TRACK_SPRITE_FRAMES: viewSetReal(runner, view, "imageIndex", channel->integer); break;
+                case SEQUENCE_TRACK_PARTICLE: viewSetReal(runner, view, "particleSystemIndex", channel->integer); break;
+                case SEQUENCE_TRACK_MESSAGE:
+                case SEQUENCE_TRACK_MOMENT: {
+                    RValue events = RValue_makeArray(GMLArray_create(runner->dataWin, 0));
+                    for (uint32_t m = 0; m < channel->messageCount; m++) {
+                        RValue event = RValue_makeOwnedString(safeStrdup(channel->messages[m]));
+                        GMLArray_addOnArrayRef(&events, event);
+                        RValue_free(&event);
+                    }
+                    if (type == SEQUENCE_TRACK_MESSAGE) VM_structSet(runner->vmContext, view, "events", events, -1);
+                    else if (channel->messageCount > 0) viewSetString(runner, view, "event", channel->messages[0]);
+                    RValue_free(&events);
+                    break;
+                }
+                default: break;
+            }
+            GMLArray_addOnArrayRef(&channels, RValue_makeStructWeak(view));
+        }
+        VM_structSetAndFreeVal(runner->vmContext, keyView, "channels", channels, -1);
+        GMLArray_addOnArrayRef(&array, RValue_makeStructWeak(keyView));
+    }
+    return array;
+}
+
+static Instance* trackView(Runner* runner, const SequenceTrack* track);
+
+static RValue tracksView(Runner* runner, const SequenceTrack* tracks, uint32_t count) {
+    RValue array = RValue_makeArray(GMLArray_create(runner->dataWin, 0));
+    repeat(count, t) GMLArray_addOnArrayRef(&array, RValue_makeStructWeak(trackView(runner, &tracks[t])));
+    return array;
+}
+
+static Instance* trackView(Runner* runner, const SequenceTrack* track) {
+    Instance* view = findAssetView(runner, track);
+    if (view != nullptr) return view;
+    view = newAssetView(runner, track);
+    viewSetString(runner, view, "name", track->name);
+    viewSetReal(runner, view, "type", trackTypeNumber(track->type));
+    VM_structSet(runner->vmContext, view, "enabled", RValue_makeBool(track->enabled), -1);
+    VM_structSet(runner->vmContext, view, "visible", RValue_makeBool(track->visible), -1);
+    viewSetReal(runner, view, "interpolation", track->interpolation);
+    VM_structSetAndFreeVal(runner->vmContext, view, "tracks", tracksView(runner, track->tracks, track->trackCount), -1);
+    VM_structSetAndFreeVal(runner->vmContext, view, "keyframes", keyframesView(runner, track->type, track->keyframes, track->keyframeCount), -1);
+    return view;
+}
+
+Instance* Sequence_getAssetView(Runner* runner, int32_t assetIndex) {
+    if (assetIndex < 0 || (uint32_t)assetIndex >= runner->dataWin->seqn.count) return nullptr;
+    const Sequence* asset = &runner->dataWin->seqn.sequences[assetIndex];
+    if (!asset->present) return nullptr;
+    Instance* view = findAssetView(runner, asset);
+    if (view != nullptr) return view;
+    view = newAssetView(runner, asset);
+    viewSetString(runner, view, "name", asset->name);
+    viewSetReal(runner, view, "loopmode", asset->playback);
+    viewSetReal(runner, view, "playbackSpeed", asset->playbackSpeed);
+    viewSetReal(runner, view, "playbackSpeedType", asset->playbackSpeedType);
+    viewSetReal(runner, view, "length", asset->length);
+    viewSetReal(runner, view, "volume", asset->volume);
+    viewSetReal(runner, view, "xorigin", asset->originX);
+    viewSetReal(runner, view, "yorigin", asset->originY);
+    VM_structSetAndFreeVal(runner->vmContext, view, "tracks", tracksView(runner, asset->tracks, asset->trackCount), -1);
+    VM_structSetAndFreeVal(runner->vmContext, view, "messageEventKeyframes", keyframesView(runner, SEQUENCE_TRACK_MESSAGE, asset->messages, asset->messageCount), -1);
+    VM_structSetAndFreeVal(runner->vmContext, view, "momentKeyframes", keyframesView(runner, SEQUENCE_TRACK_MOMENT, asset->moments, asset->momentCount), -1);
+    return view;
+}
+
+// Texts a script put into the keyframes (a translation, say)
+static void readTexts(Runner* runner, SequenceTrack* tracks, uint32_t count) {
+    repeat(count, t) {
+        SequenceTrack* track = &tracks[t];
+        if (track->trackCount > 0) readTexts(runner, track->tracks, track->trackCount);
+        if (track->type != SEQUENCE_TRACK_TEXT) continue;
+        for (uint32_t k = 0; k < track->keyframeCount; k++) {
+            SequenceKeyframe* key = &track->keyframes[k];
+            Instance* keyView = findAssetView(runner, key);
+            if (keyView == nullptr) continue;
+            for (uint32_t c = 0; c < key->channelCount; c++) {
+                RValue channel = VM_structGetVariableByVarName(runner->vmContext, keyView, "channels", (int32_t)c);
+                if (channel.type == RVALUE_STRUCT && channel.structInst != nullptr) {
+                    RValue text = VM_structGetVariableByVarName(runner->vmContext, channel.structInst, "text", -1);
+                    if (text.type == RVALUE_STRING && text.string != nullptr && (key->channels[c].text == nullptr || strcmp(text.string, key->channels[c].text) != 0)) {
+                        char* copy = safeStrdup(text.string);
+                        arrput(runner->sequenceTexts, copy);
+                        key->channels[c].text = copy;
+                    }
+                    RValue_free(&text);
+                }
+                RValue_free(&channel);
+            }
+        }
+    }
+}
+
+static RValue activeTracksView(RuntimeSequence* seq, SequenceNode* nodes, uint32_t count) {
+    Runner* runner = seq->runner;
+    RValue array = RValue_makeArray(GMLArray_create(runner->dataWin, 0));
+    if (nodes == nullptr) return array;
+    repeat(count, t) {
+        SequenceNode* node = &nodes[t];
+        const SequenceTrack* track = node->track;
+        if (isParameter(track) || !track->enabled || (node->activeKey < 0 && track->keyframeCount > 0)) continue;
+        if (node->view == nullptr) {
+            node->view = Runner_createStruct(runner);
+            Instance_structIncRef(node->view);
+            viewSetStruct(runner, node->view, "track", trackView(runner, track));
+        }
+        const SequenceValues* values = &node->values;
+        Instance* view = node->view;
+        viewSetReal(runner, view, "posx", values->x);
+        viewSetReal(runner, view, "posy", values->y);
+        viewSetReal(runner, view, "scalex", values->scaleX);
+        viewSetReal(runner, view, "scaley", values->scaleY);
+        viewSetReal(runner, view, "rotation", values->rotation);
+        viewSetReal(runner, view, "xorigin", values->originX);
+        viewSetReal(runner, view, "yorigin", values->originY);
+        viewSetReal(runner, view, "gain", values->gain);
+        viewSetReal(runner, view, "pitch", values->pitch);
+        viewSetReal(runner, view, "imageindex", values->imageIndex);
+        viewSetReal(runner, view, "imagespeed", values->imageSpeed);
+        VM_structSet(runner->vmContext, view, "visible", RValue_makeBool(node->visible), -1);
+        node->viewGain = values->gain;
+        RuntimeSequence* nested = nullptr;
+        if (node->activeKey >= 0 && track->keyframes[node->activeKey].channelCount > 0) {
+            uint32_t state = 0;
+            for (int32_t k = 0; k < node->activeKey; k++) state += track->keyframes[k].channelCount;
+            const SequenceChannel* channel = &track->keyframes[node->activeKey].channels[0];
+            nested = node->states[state].nested;
+            if (track->type == SEQUENCE_TRACK_GRAPHIC) viewSetReal(runner, view, "spriteIndex", channel->integer);
+            else if (track->type == SEQUENCE_TRACK_AUDIO) viewSetReal(runner, view, "soundIndex", node->states[state].soundId);
+            else if (track->type == SEQUENCE_TRACK_INSTANCE) viewSetReal(runner, view, "instanceID", node->states[state].instanceId);
+        }
+        RValue inner = nested != nullptr ? activeTracksView(nested, nested->nodes, nested->asset->trackCount) : activeTracksView(seq, node->children, track->trackCount);
+        VM_structSetAndFreeVal(runner->vmContext, view, "activeTracks", inner, -1);
+        GMLArray_addOnArrayRef(&array, RValue_makeStructWeak(view));
+    }
+    return array;
+}
+
+static void writeView(RuntimeSequence* seq) {
+    Runner* runner = seq->runner;
+    viewSetReal(runner, seq->view, "headPosition", seq->headPosition);
+    viewSetReal(runner, seq->view, "headDirection", seq->direction);
+    viewSetReal(runner, seq->view, "speedScale", seq->speedScale);
+    VM_structSet(runner->vmContext, seq->view, "paused", RValue_makeBool(seq->paused), -1);
+    VM_structSet(runner->vmContext, seq->view, "finished", RValue_makeBool(seq->finished), -1);
+    VM_structSetAndFreeVal(runner->vmContext, seq->view, "activeTracks", activeTracksView(seq, seq->nodes, seq->asset->trackCount), -1);
+    seq->viewHead = seq->headPosition;
+    seq->viewDirection = seq->direction;
+    seq->viewSpeed = seq->speedScale;
+}
+
+static void readNodeViews(Runner* runner, SequenceNode* nodes, uint32_t count) {
+    if (nodes == nullptr) return;
+    repeat(count, t) {
+        SequenceNode* node = &nodes[t];
+        if (node->view != nullptr) {
+            float gain = viewGetReal(runner, node->view, "gain", node->viewGain);
+            if (gain != node->viewGain) {
+                node->gainForced = true;
+                node->forcedGain = node->viewGain = gain;
+            }
+        }
+        readNodeViews(runner, node->children, node->track->trackCount);
+        for (uint32_t s = 0; s < node->stateCount; s++) {
+            RuntimeSequence* nested = node->states[s].nested;
+            if (nested != nullptr) readNodeViews(runner, nested->nodes, nested->asset->trackCount);
+        }
+    }
+}
+
+// Takes over what scripts changed since the view was written.
+static void readView(RuntimeSequence* seq) {
+    Runner* runner = seq->runner;
+    if (hmlen(runner->sequenceAssetViews) > 0) readTexts(runner, seq->asset->tracks, seq->asset->trackCount);
+    if (seq->view == nullptr) return;
+    float head = viewGetReal(runner, seq->view, "headPosition", seq->viewHead);
+    float direction = viewGetReal(runner, seq->view, "headDirection", seq->viewDirection);
+    float speed = viewGetReal(runner, seq->view, "speedScale", seq->viewSpeed);
+    if (head != seq->viewHead) Sequence_setHead(seq, head);
+    if (direction != seq->viewDirection) seq->direction = direction;
+    if (speed != seq->viewSpeed) seq->speedScale = speed;
+    readNodeViews(runner, seq->nodes, seq->asset->trackCount);
+}
+
+void Sequence_setHead(RuntimeSequence* seq, float head) {
+    float length = seq->asset->length;
+    seq->headPosition = head < 0.0f ? 0.0f : head > length ? length : head;
+    seq->finished = false;
+    seq->transformDirty = true;
+}
+
+Instance* Sequence_getInstanceView(RuntimeSequence* seq) {
+    if (seq == nullptr) return nullptr;
+    if (seq->view == nullptr) {
+        seq->view = Runner_createStruct(seq->runner);
+        Instance_structIncRef(seq->view);
+        viewSetStruct(seq->runner, seq->view, "sequence", Sequence_getAssetView(seq->runner, seq->assetIndex));
+        viewSetReal(seq->runner, seq->view, "elementID", seq->elementId);
+        viewSetReal(seq->runner, seq->view, "volume", seq->asset->volume);
+    } else {
+        readView(seq);
+    }
+    writeView(seq);
+    return seq->view;
+}
+
 void Sequence_stepRoom(Runner* runner) {
     RuntimeSequence** snapshot = runner->sequenceSnapshots;
     arrsetlen(snapshot, 0);
@@ -693,6 +1000,7 @@ void Sequence_stepRoom(Runner* runner) {
         if (seq->destroyed) continue;
         initializeSequence(seq);
         if (seq->destroyed || runner->pendingRoom >= 0) continue;
+        readView(seq);
         float previous = seq->headPosition;
         if (!seq->paused && !seq->finished) {
             float fps = (float)Runner_getEffectiveGameSpeed(runner);
@@ -701,6 +1009,7 @@ void Sequence_stepRoom(Runner* runner) {
             wrapSequenceHead(seq);
         }
         evaluateRoot(seq, previous, &events, !seq->paused);
+        if (seq->view != nullptr && !seq->destroyed) writeView(seq);
     }
     repeat(arrlenu(events), e) {
         if (runner->pendingRoom >= 0) break;
@@ -734,7 +1043,8 @@ static void drawSequenceText(Renderer* renderer, const SequenceChannel* channel,
     renderer->drawHalign = renderer->drawValign = 0;
     int32_t wrapWidth = -1;
     if (channel->wrap && values->frameWidth > 0.0f) wrapWidth = (int32_t)values->frameWidth;
-    if (!state->textPrepared || state->wrapWidth != wrapWidth) {
+    if (!state->textPrepared || state->wrapWidth != wrapWidth || state->preparedFrom != channel->text) {
+        state->preparedFrom = channel->text;
         PreprocessedText_free(state->text);
         ZERO_STRUCT(state->text);
         if (wrapWidth >= 0) state->text = TextUtils_wrapText(font, channel->text, wrapWidth);
@@ -806,6 +1116,7 @@ static void drawNodes(RuntimeSequence* seq, SequenceNode* nodes, uint32_t count,
         SequenceNode* node = &nodes[t - 1];
         const SequenceTrack* track = node->track;
         if (isParameter(track) || !track->enabled || !node->visible) continue;
+        if (track->type == SEQUENCE_TRACK_CLIP_MASK_MASK) continue; // the subject is drawn without its mask
         Matrix4f matrix;
         Matrix4f_multiply(&matrix, world, &node->matrix);
         if (node->activeKey >= 0) {

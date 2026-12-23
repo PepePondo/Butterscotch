@@ -2253,6 +2253,8 @@ static void cleanupState(Runner* runner) {
     }
     arrfree(runner->structInstances);
     runner->structInstances = nullptr;
+    hmfree(runner->sequenceAssetViews);
+    runner->sequenceAssetViews = nullptr;
 
     hmfree(runner->instancesById);
     runner->instancesById = nullptr;

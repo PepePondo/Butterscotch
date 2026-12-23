@@ -1202,7 +1202,8 @@ static bool readSequenceTrack(BinaryReader* reader, DataWin* dw, SequenceTrack* 
     const char* model = readStringPtr(reader, dw);
     const char* models[] = {
         "GMGroupTrack", "GMGraphicTrack", "GMInstanceTrack", "GMSequenceTrack",
-        "GMAudioTrack", "GMTextTrack", "GMRealTrack", "GMColourTrack",
+        "GMAudioTrack", "GMTextTrack", "GMClipMaskTrack", "GMClipMask_Mask",
+        "GMClipMask_Subject", "GMParticleTrack", "GMRealTrack", "GMColourTrack",
         "GMBoolTrack", "GMStringTrack", "GMSpriteFramesTrack"
     };
     bool found = false;
@@ -1241,7 +1242,7 @@ static bool readSequenceTrack(BinaryReader* reader, DataWin* dw, SequenceTrack* 
     repeat(track->trackCount, trackIndex) {
         if (!readSequenceTrack(reader, dw, &track->tracks[trackIndex])) return false;
     }
-    if (track->type == SEQUENCE_TRACK_GROUP) return true;
+    if (track->type == SEQUENCE_TRACK_GROUP || (track->type >= SEQUENCE_TRACK_CLIP_MASK && track->type <= SEQUENCE_TRACK_CLIP_MASK_SUBJECT)) return true;
     if (track->type == SEQUENCE_TRACK_REAL || track->type == SEQUENCE_TRACK_COLOR) {
         BinaryReader_seek(reader, (BinaryReader_getPosition(reader) + 3u) & ~(size_t)3u);
         track->interpolation = BinaryReader_readInt32(reader);

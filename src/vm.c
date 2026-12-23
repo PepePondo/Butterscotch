@@ -130,6 +130,27 @@ static void unwindVMStack(VMContext* ctx, int32_t newStackTop) {
 
 // ===[ Reference Chain Resolution ]===
 
+// In place of the asset type in the pushref operands that name a function, once their chain is resolved
+#define PUSHREF_FUNCTION 0xFF
+
+// The asset type a pushref operand names. GameMaker 2024.4 renumbered the types; ASSET_TYPE_* has the new numbers.
+static uint8_t pushRefAssetType(DataWin* dw, uint8_t type) {
+    if (type == PUSHREF_FUNCTION) return ASSET_TYPE_SCRIPT;
+    if (type < 4 || DataWin_isVersionAtLeast(dw, 2024, 4, 0, 0)) return type;
+    switch (type) {
+        case 4: return ASSET_TYPE_TILESET;
+        case 5: return ASSET_TYPE_PATH;
+        case 6: return ASSET_TYPE_SCRIPT;
+        case 7: return ASSET_TYPE_FONT;
+        case 8: return ASSET_TYPE_TIMELINE;
+        case 10: return ASSET_TYPE_SHADER;
+        case 11: return ASSET_TYPE_SEQUENCE;
+        case 12: return ASSET_TYPE_ANIMCURVE;
+        case 13: return ASSET_TYPE_PARTICLESYSTEM;
+        default: return type;
+    }
+}
+
 // Walks reference chains from the bytecode buffer and builds hash maps
 // mapping absolute file offsets to resolved operand values.
 // The bytecode buffer stays completely read-only.
@@ -178,7 +199,7 @@ static void patchReferenceOperands(VMContext* ctx) {
             uint32_t delta;
             if (isPushRef) {
                 delta = operand & 0x00FFFFFF;
-                BinaryUtils_writeUint32(&buf[operandAddr - base], ((uint32_t) ASSET_TYPE_SCRIPT << 24) | (funcIdx & 0x00FFFFFF));
+                BinaryUtils_writeUint32(&buf[operandAddr - base], ((uint32_t) PUSHREF_FUNCTION << 24) | (funcIdx & 0x00FFFFFF));
             } else {
                 delta = operand & 0x07FFFFFF;
                 BinaryUtils_writeUint32(&buf[operandAddr - base], funcIdx);
@@ -2702,7 +2723,7 @@ static void handleBreakPushRef(VMContext* ctx, const uint8_t* extraData) {
     // Push an asset reference encoded in the 32-bit operand: high byte = asset type, low 24 bits = index.
     // If it is a script reference, the low 24 bits is a funcIdx which we resolve to a callable method; everything else is a plain asset.
     uint32_t operand = BinaryUtils_readUint32Aligned(extraData);
-    uint8_t assetType = (uint8_t) ((operand >> 24) & 0xFF);
+    uint8_t assetType = pushRefAssetType(ctx->dataWin, (uint8_t) ((operand >> 24) & 0xFF));
     int32_t index = (int32_t) (operand & 0x00FFFFFF);
 
     if (assetType == ASSET_TYPE_SCRIPT) {
@@ -4116,7 +4137,7 @@ static void formatInstruction(VMContext* ctx, const uint8_t* bytecodeBase, uint3
                 snprintf(opcodeStr, opcodeSize, "%s.%c", mnemonic, gmlTypeChar(type1));
                 if (breakType == BREAK_PUSHREF) {
                     uint32_t operand = BinaryUtils_readUint32Aligned(extraData);
-                    uint8_t assetType = (uint8_t) ((operand >> 24) & 0xFF);
+                    uint8_t assetType = pushRefAssetType(dw, (uint8_t) ((operand >> 24) & 0xFF));
                     int32_t index = (int32_t) (operand & 0x00FFFFFF);
                     if (assetType == ASSET_TYPE_SCRIPT) {
                         const char* funcName = (dw->func.functionCount > (uint32_t) index) ? dw->func.functions[index].name : "???";

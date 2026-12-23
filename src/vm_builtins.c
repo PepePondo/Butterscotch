@@ -339,6 +339,7 @@ static const BuiltinVarEntry BUILTIN_VAR_TABLE[] = {
     { "fps_real", BUILTIN_VAR_FPS_REAL },
     { "friction", BUILTIN_VAR_FRICTION },
     { "game_id", BUILTIN_VAR_GAME_ID },
+    { "game_save_id", BUILTIN_VAR_GAME_SAVE_ID },
     { "gp_axislh", BUILTIN_VAR_GP_AXIS_LH },
     { "gp_axislv", BUILTIN_VAR_GP_AXIS_LV },
     { "gp_axisrh", BUILTIN_VAR_GP_AXIS_RH },
@@ -630,6 +631,8 @@ RValue VMBuiltins_getVariable(VMContext* ctx, Instance* inst, int16_t builtinVar
         // File system
         case BUILTIN_VAR_PROGRAM_DIRECTORY:
             return RValue_makeString(Runner_getProgramDirectory(runner));
+        case BUILTIN_VAR_GAME_SAVE_ID:
+            return RValue_makeOwnedString(safeStrdup("")); // a name without a folder already means the save folder
         case BUILTIN_VAR_WORKING_DIRECTORY: {
             FileSystem* fs = runner->fileSystem;
             return RValue_makeOwnedString(fs->vtable->resolvePath(fs, ""));
@@ -851,7 +854,7 @@ RValue VMBuiltins_getVariable(VMContext* ctx, Instance* inst, int16_t builtinVar
             return RValue_makeReal((GMLReal) inst->maskIndex);
         case BUILTIN_VAR_ID:
             if (inst == nullptr) break;
-            return RValue_makeReal((GMLReal) inst->instanceId);
+            return RValue_makeInstanceId((int32_t) inst->instanceId);
         case BUILTIN_VAR_OBJECT_INDEX:
             if (inst == nullptr) break;
             return RValue_makeReal((GMLReal) inst->objectIndex);
@@ -1299,7 +1302,7 @@ RValue VMBuiltins_getVariable(VMContext* ctx, Instance* inst, int16_t builtinVar
             repeat(instanceCount, i) {
                 Instance* candidate = runner->instances[i];
                 if (!candidate->active) continue;
-                if (active == arrayIndex) return RValue_makeReal((GMLReal) candidate->instanceId);
+                if (active == arrayIndex) return RValue_makeInstanceId((int32_t) candidate->instanceId);
                 active++;
             }
             return RValue_makeReal((GMLReal) INSTANCE_NOONE);
@@ -2505,6 +2508,12 @@ static RValue builtin_is_callable(MAYBE_UNUSED VMContext* ctx, RValue* args, int
     return RValue_makeBool(false);
 }
 #endif
+
+static RValue builtin_is_handle(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("is_handle", 1, RValue_makeBool(false));
+    bool isInstance = (args[0].type == RVALUE_REAL || args[0].type == RVALUE_INT32) && args[0].assetRefType == ASSET_TYPE_INSTANCE;
+    return RValue_makeBool(args[0].type == RVALUE_ASSETREF || isInstance);
+}
 
 static RValue builtin_typeof(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("typeof", 1, RValue_makeUndefined());
@@ -3739,8 +3748,9 @@ static RValue builtin_room_exists(VMContext* ctx, MAYBE_UNUSED RValue* args, MAY
 
 static RValue builtin_room_get_name(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("room_get_name", 1, RValue_makeUndefined());
-    Room* room = &ctx->dataWin->room.rooms[RValue_toInt32(args[0])];
-    return RValue_makeOwnedString(safeStrdup(room->name));
+    int32_t roomId = RValue_toInt32(args[0]);
+    if (0 > roomId || (uint32_t) roomId >= ctx->dataWin->room.count || ctx->dataWin->room.rooms[roomId].name == nullptr) return RValue_makeString("<undefined>");
+    return RValue_makeOwnedString(safeStrdup(ctx->dataWin->room.rooms[roomId].name));
 }
 
 static RValue builtin_room_get_info(VMContext* ctx, RValue* args, int32_t argCount) {
@@ -4671,7 +4681,7 @@ static int32_t structHashArgToVarId(VMContext* ctx, RValue hash) {
 
 // struct_get
 static RValue builtin_struct_get(VMContext* ctx, RValue* args, int32_t argCount) {
-    REQUIRE_ARGC_AT_LEAST("struct_get", 3, RValue_makeUndefined());
+    REQUIRE_ARGC_AT_LEAST("struct_get", 2, RValue_makeUndefined());
     const char* name = RValue_toString(args[1], ctx->runner->dataWin);
     if (name == nullptr) return RValue_makeUndefined();
     if (args[0].type == RVALUE_STRUCT && args[0].structInst == nullptr) return RValue_makeUndefined();
@@ -8333,7 +8343,7 @@ static RValue builtin_audio_play_sound_at(VMContext* ctx, RValue* args, int32_t 
     pitch *= audio->vtable->getSoundPitch(audio, instanceId);
     pitch = GMLReal_fmin(256, GMLReal_fmax((GMLReal)(1.0 / 256.0), pitch));
     audio->vtable->setSoundPitch(audio, instanceId, (float)pitch);
-    return RValue_makeReal((GMLReal)instanceId);
+    return RValue_makeInstanceId((int32_t) instanceId);
 }
 
 static RValue builtin_audio_play_sound_on(VMContext* ctx, RValue* args, int32_t argCount) {
@@ -8363,7 +8373,7 @@ static RValue builtin_audio_play_sound_on(VMContext* ctx, RValue* args, int32_t 
         float pitch = (float)GMLReal_fmax((GMLReal)FLT_MIN, RValue_toReal(args[6]));
         audio->vtable->setSoundPitch(audio, instanceId, audio->vtable->getSoundPitch(audio, instanceId) * pitch);
     }
-    return RValue_makeReal((GMLReal)instanceId);
+    return RValue_makeInstanceId((int32_t) instanceId);
 }
 
 // Old version of builtin_audio_play_sound, the GMS2 compatibility script sets the priority to 10 for... some reason
@@ -8377,7 +8387,7 @@ static RValue builtin_sound_play(VMContext* ctx, RValue* args, MAYBE_UNUSED int3
 
     int32_t soundIndex = RValue_toInt32(args[0]);
     int32_t instanceId = audio->vtable->playSound(audio, soundIndex, 10, false);
-    return RValue_makeReal((GMLReal) instanceId);
+    return RValue_makeInstanceId((int32_t) instanceId);
 }
 
 static RValue builtin_audio_get_name(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
@@ -8411,7 +8421,7 @@ static RValue builtin_sound_loop(VMContext* ctx, RValue* args, MAYBE_UNUSED int3
 
     int32_t soundIndex = RValue_toInt32(args[0]);
     int32_t instanceId = audio->vtable->playSound(audio, soundIndex, 10, true);
-    return RValue_makeReal((GMLReal) instanceId);
+    return RValue_makeInstanceId((int32_t) instanceId);
 }
 
 static RValue builtin_sound_volume(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
@@ -8439,7 +8449,7 @@ static RValue builtin_audio_play_sound(VMContext* ctx, RValue* args, MAYBE_UNUSE
     int32_t priority = RValue_toInt32(args[1]);
     bool loop = RValue_toBool(args[2]);
     int32_t instanceId = audio->vtable->playSound(audio, soundIndex, priority, loop);
-    return RValue_makeReal((GMLReal) instanceId);
+    return RValue_makeInstanceId((int32_t) instanceId);
 }
 
 static RValue builtin_action_sound(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
@@ -8453,7 +8463,7 @@ static RValue builtin_action_sound(VMContext* ctx, RValue* args, MAYBE_UNUSED in
     int32_t soundIndex = RValue_toInt32(args[0]);
     bool loop = RValue_toBool(args[1]);
     int32_t instanceId = audio->vtable->playSound(audio, soundIndex, 10, loop);
-    return RValue_makeReal((GMLReal) instanceId);
+    return RValue_makeInstanceId((int32_t) instanceId);
 }
 
 static RValue builtin_audio_stop_sound(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
@@ -8591,7 +8601,7 @@ static RValue builtin_audio_play_music(VMContext* ctx, RValue* args, MAYBE_UNUSE
     Runner* runner = ctx->runner;
     int32_t instanceId = audio->vtable->playSound(audio, soundIndex, 10, loop);
     runner->lastMusicInstance = instanceId;
-    return RValue_makeReal((GMLReal) instanceId);
+    return RValue_makeInstanceId((int32_t) instanceId);
 }
 
 static RValue builtin_audio_stop_music(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
@@ -10150,9 +10160,9 @@ static RValue builtin_instance_create(VMContext* ctx, RValue* args, int32_t argC
     Instance* inst = Runner_createInstance(runner, x, y, objectIndex);
     if (inst == nullptr) return RValue_makeReal(INSTANCE_NOONE);
     if (callerInst != nullptr && ctx->creatorVarID >= 0) {
-        Instance_setSelfVar(inst, ctx->creatorVarID, RValue_makeReal((GMLReal) callerInst->instanceId));
+        Instance_setSelfVar(inst, ctx->creatorVarID, RValue_makeInstanceId((int32_t) callerInst->instanceId));
     }
-    return RValue_makeReal((GMLReal) inst->instanceId);
+    return RValue_makeInstanceId((int32_t) inst->instanceId);
 }
 
 static RValue builtin_instance_copy(VMContext* ctx, RValue* args, int32_t argCount) {
@@ -10165,7 +10175,7 @@ static RValue builtin_instance_copy(VMContext* ctx, RValue* args, int32_t argCou
     bool performEvent = argCount > 0 ? RValue_toBool(args[0]) : false;
     Instance* inst = Runner_copyInstance(runner, source, performEvent);
     if (inst == nullptr) return RValue_makeReal(INSTANCE_NOONE);
-    return RValue_makeReal((GMLReal) inst->instanceId);
+    return RValue_makeInstanceId((int32_t) inst->instanceId);
 }
 
 static RValue builtin_instance_create_layer(VMContext* ctx, RValue* args, int32_t argCount) {
@@ -10203,10 +10213,10 @@ static RValue builtin_instance_create_layer(VMContext* ctx, RValue* args, int32_
 
     Instance* callerInst = ctx->currentCallFrame->self;
     if (callerInst != nullptr && ctx->creatorVarID >= 0) {
-        Instance_setSelfVar(inst, ctx->creatorVarID, RValue_makeReal((GMLReal) callerInst->instanceId));
+        Instance_setSelfVar(inst, ctx->creatorVarID, RValue_makeInstanceId((int32_t) callerInst->instanceId));
     }
 
-    return RValue_makeReal((GMLReal) inst->instanceId);
+    return RValue_makeInstanceId((int32_t) inst->instanceId);
 }
 
 static void copyBasisStructVars(
@@ -10262,9 +10272,9 @@ static RValue builtin_instance_create_depth(VMContext* ctx, RValue* args, int32_
     inst->createEventFired = true;
 
     if (callerInst != nullptr && ctx->creatorVarID >= 0) {
-        Instance_setSelfVar(inst, ctx->creatorVarID, RValue_makeReal((GMLReal) callerInst->instanceId));
+        Instance_setSelfVar(inst, ctx->creatorVarID, RValue_makeInstanceId((int32_t) callerInst->instanceId));
     }
-    return RValue_makeReal((GMLReal) inst->instanceId);
+    return RValue_makeInstanceId((int32_t) inst->instanceId);
 }
 
 static RValue builtin_instance_change(VMContext* ctx, RValue* args, int32_t argCount) {
@@ -10454,7 +10464,7 @@ static RValue builtin_instance_id_get(VMContext* ctx, MAYBE_UNUSED RValue* args,
 
     if (0 > index || index >= arrlen(runner->instances)) return RValue_makeReal(INSTANCE_NOONE); // Tested against GameMaker 2026.0.0.23
 
-    return RValue_makeReal(runner->instances[index]->instanceId);
+    return RValue_makeInstanceId((int32_t) runner->instances[index]->instanceId);
 }
 
 static RValue builtin_event_inherited(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
@@ -10533,7 +10543,7 @@ static RValue builtin_action_create_object(VMContext* ctx, RValue* args, int32_t
     }
     Instance* inst = Runner_createInstance(runner, x, y, objectIndex);
     if (callerInst != nullptr && ctx->creatorVarID >= 0) {
-        Instance_setSelfVar(inst, ctx->creatorVarID, RValue_makeReal((GMLReal) callerInst->instanceId));
+        Instance_setSelfVar(inst, ctx->creatorVarID, RValue_makeInstanceId((int32_t) callerInst->instanceId));
     }
     return RValue_makeUndefined();
 }
@@ -10560,7 +10570,7 @@ static RValue builtin_action_create_object_motion(VMContext* ctx, RValue* args, 
         inst->speed = speed;
         inst->direction = dir;
         if (callerInst != nullptr && ctx->creatorVarID >= 0) {
-            Instance_setSelfVar(inst, ctx->creatorVarID, RValue_makeReal((GMLReal) callerInst->instanceId));
+            Instance_setSelfVar(inst, ctx->creatorVarID, RValue_makeInstanceId((int32_t) callerInst->instanceId));
         }
     }
     return RValue_makeUndefined();
@@ -14652,7 +14662,7 @@ static RValue builtin_collision_line_list(VMContext* ctx, RValue* args, int32_t 
                     }
                 }
 
-                arrput(list->items, RValue_makeReal((GMLReal) inst->instanceId));
+                arrput(list->items, RValue_makeInstanceId((int32_t) inst->instanceId));
                 count++;
             }
         }
@@ -14737,7 +14747,7 @@ static RValue builtin_collision_rectangle_list(VMContext* ctx, RValue* args, int
                     }
                 }
 
-                arrput(list->items, RValue_makeReal((GMLReal) inst->instanceId));
+                arrput(list->items, RValue_makeInstanceId((int32_t) inst->instanceId));
                 count++;
             }
         }
@@ -14836,7 +14846,7 @@ static RValue builtin_collision_circle_list(VMContext* ctx, RValue* args, int32_
                     }
                 }
 
-                arrput(list->items, RValue_makeReal((GMLReal) inst->instanceId));
+                arrput(list->items, RValue_makeInstanceId((int32_t) inst->instanceId));
                 count++;
             }
         }
@@ -14936,7 +14946,7 @@ static RValue builtin_collision_ellipse_list(VMContext* ctx, RValue* args, int32
                     }
                 }
 
-                arrput(list->items, RValue_makeReal((GMLReal) inst->instanceId));
+                arrput(list->items, RValue_makeInstanceId((int32_t) inst->instanceId));
                 count++;
             }
         }
@@ -15094,7 +15104,7 @@ static RValue builtin_instance_place_list(VMContext* ctx, RValue* args, int32_t 
                     if (!otherBBox.valid) continue;
 
                     if (Collision_instancesOverlapPrecise(runner, caller, other, callerBBox, otherBBox)) {
-                        arrput(list->items, RValue_makeReal((GMLReal) other->instanceId));
+                        arrput(list->items, RValue_makeInstanceId((int32_t) other->instanceId));
                         count++;
                     }
                 }
@@ -17028,7 +17038,7 @@ static RValue builtin_layer_instance_get_instance(VMContext* ctx, RValue* args, 
     RuntimeLayerElement* el = Runner_findLayerElementById(runner, RValue_toInt32(args[0]), nullptr);
     if (el == nullptr || el->type != RuntimeLayerElementType_Instance)
         return RValue_makeReal((GMLReal) INSTANCE_NOONE);
-    return RValue_makeReal((GMLReal) el->instanceId);
+    return RValue_makeInstanceId((int32_t) el->instanceId);
 }
 #endif
 
@@ -24825,7 +24835,7 @@ static void PortHub_registerExtra(VMContext* ctx) {
     VM_registerBuiltin(ctx, "struct_remove", builtin_variable_struct_remove);
     VM_registerBuiltin(ctx, "json_stringify", builtin_json_stringify);
     VM_registerBuiltin(ctx, "ds_list_set_post", builtin_ds_list_set);
-    VM_registerBuiltin(ctx, "is_handle", builtin_porthub_zero);
+    VM_registerBuiltin(ctx, "is_handle", builtin_is_handle);
     VM_registerBuiltin(ctx, "is_ptr", builtin_porthub_zero);
     VM_registerBuiltin(ctx, "audio_sound_loop", builtin_porthub_noop);
     VM_registerBuiltin(ctx, "audio_sound_get_loop", builtin_porthub_zero);
@@ -24857,6 +24867,317 @@ static void PortHub_registerExtra(VMContext* ctx) {
     VM_registerBuiltin(ctx, "window_mouse_get_x", builtin_porthub_zero);
     VM_registerBuiltin(ctx, "window_mouse_get_y", builtin_porthub_zero);
 }
+
+// ===[ PortHub: functions newer games use ]===
+
+static RValue builtin_layer_sequence_get_instance(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("layer_sequence_get_instance", 1, RValue_makeReal(-1));
+    Instance* view = Sequence_getInstanceView(Sequence_find(ctx->runner, RValue_toInt32(args[0])));
+    return view != nullptr ? RValue_makeStructAndIncRef(view) : RValue_makeReal(-1);
+}
+
+static RValue builtin_sequence_get(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("sequence_get", 1, RValue_makeReal(-1));
+    if (args[0].type == RVALUE_STRUCT) return RValue_makeIndependent(args[0]);
+    Instance* view = Sequence_getAssetView(ctx->runner, RValue_toInt32(args[0]));
+    return view != nullptr ? RValue_makeStructAndIncRef(view) : RValue_makeReal(-1);
+}
+
+static RValue builtin_sequence_exists(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("sequence_exists", 1, RValue_makeBool(false));
+    if (args[0].type == RVALUE_STRUCT) return RValue_makeBool(true);
+    if (args[0].type == RVALUE_UNDEFINED) return RValue_makeBool(false);
+    int32_t index = RValue_toInt32(args[0]);
+    return RValue_makeBool(index >= 0 && (uint32_t) index < ctx->dataWin->seqn.count && ctx->dataWin->seqn.sequences[index].present);
+}
+
+static RValue builtin_layer_sequence_exists(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("layer_sequence_exists", 2, RValue_makeBool(false));
+    RuntimeSequence* seq = Sequence_find(ctx->runner, RValue_toInt32(args[1]));
+    return RValue_makeBool(seq != nullptr && seq->layerId == resolveLayerIdArg(ctx->runner, args[0]));
+}
+
+static RValue builtin_layer_sequence_headpos(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("layer_sequence_headpos", 2, RValue_makeReal(-1));
+    RuntimeSequence* seq = Sequence_find(ctx->runner, RValue_toInt32(args[0]));
+    if (seq != nullptr) Sequence_setHead(seq, (float) RValue_toReal(args[1]));
+    return RValue_makeReal(-1);
+}
+
+#define LAYER_SEQUENCE_SETTER(function, field, value) \
+    static RValue builtin_##function(VMContext* ctx, RValue* args, int32_t argCount) { \
+        REQUIRE_ARGC_AT_LEAST(#function, 2, RValue_makeReal(-1)); \
+        RuntimeSequence* seq = Sequence_find(ctx->runner, RValue_toInt32(args[0])); \
+        if (seq != nullptr) { \
+            seq->field = value; \
+            seq->transformDirty = true; \
+        } \
+        return RValue_makeReal(-1); \
+    }
+LAYER_SEQUENCE_SETTER(layer_sequence_y, y, (float) RValue_toReal(args[1]))
+LAYER_SEQUENCE_SETTER(layer_sequence_xscale, scaleX, (float) RValue_toReal(args[1]))
+LAYER_SEQUENCE_SETTER(layer_sequence_yscale, scaleY, (float) RValue_toReal(args[1]))
+LAYER_SEQUENCE_SETTER(layer_sequence_angle, angle, (float) RValue_toReal(args[1]))
+LAYER_SEQUENCE_SETTER(layer_sequence_speedscale, speedScale, (float) RValue_toReal(args[1]))
+LAYER_SEQUENCE_SETTER(layer_sequence_headdir, direction, RValue_toReal(args[1]) < 0 ? -1.0f : 1.0f)
+
+static RValue builtin_audio_emitter_get_gain(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("audio_emitter_get_gain", 1, RValue_makeReal(1.0));
+    AudioEmitter* emitter = args[0].type == RVALUE_UNDEFINED ? nullptr : audioEmitterGet(ctx->runner, RValue_toInt32(args[0]));
+    return RValue_makeReal(emitter != nullptr ? emitter->gain : 1.0);
+}
+
+static RValue builtin_audio_emitter_get_x(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("audio_emitter_get_x", 1, RValue_makeReal(0.0));
+    AudioEmitter* emitter = args[0].type == RVALUE_UNDEFINED ? nullptr : audioEmitterGet(ctx->runner, RValue_toInt32(args[0]));
+    return RValue_makeReal(emitter != nullptr ? emitter->x : 0.0);
+}
+
+static RValue builtin_audio_emitter_get_y(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("audio_emitter_get_y", 1, RValue_makeReal(0.0));
+    AudioEmitter* emitter = args[0].type == RVALUE_UNDEFINED ? nullptr : audioEmitterGet(ctx->runner, RValue_toInt32(args[0]));
+    return RValue_makeReal(emitter != nullptr ? emitter->y : 0.0);
+}
+
+static RValue builtin_audio_emitter_get_z(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("audio_emitter_get_z", 1, RValue_makeReal(0.0));
+    AudioEmitter* emitter = args[0].type == RVALUE_UNDEFINED ? nullptr : audioEmitterGet(ctx->runner, RValue_toInt32(args[0]));
+    return RValue_makeReal(emitter != nullptr ? emitter->z : 0.0);
+}
+
+// audio_play_sound_ext({sound, priority, loop, gain, offset, pitch, ...})
+static RValue builtin_audio_play_sound_ext(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("audio_play_sound_ext", 1, RValue_makeReal(-1.0));
+    AudioSystem* audio = ctx->runner->audioSystem;
+    if (audio == nullptr || args[0].type != RVALUE_STRUCT || args[0].structInst == nullptr) return RValue_makeReal(-1.0);
+    const char* names[] = {"sound", "priority", "loop", "gain", "offset", "pitch"};
+    GMLReal values[] = {-1.0, 0.0, 0.0, 1.0, 0.0, 1.0};
+    repeat(6, i) {
+        RValue value = VM_structGetVariableByVarName(ctx, args[0].structInst, names[i], -1);
+        if (value.type != RVALUE_UNDEFINED) values[i] = RValue_toReal(value);
+        RValue_free(&value);
+    }
+    if (values[0] < 0.0) return RValue_makeReal(-1.0);
+    int32_t id = audio->vtable->playSound(audio, (int32_t) values[0], (int32_t) values[1], values[2] > 0.5);
+    if (id >= 0) {
+        if (values[3] != 1.0) audio->vtable->setSoundGain(audio, id, (float) values[3], 0);
+        if (values[5] != 1.0) audio->vtable->setSoundPitch(audio, id, (float) values[5]);
+        if (values[4] > 0.0) audio->vtable->setTrackPosition(audio, id, (float) values[4]);
+    }
+    return RValue_makeReal((GMLReal) id);
+}
+
+static RValue builtin_array_shift(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("array_shift", 1, RValue_makeUndefined());
+    if (args[0].type != RVALUE_ARRAY || args[0].array == nullptr) return RValue_makeUndefined();
+    GMLArray* arr = args[0].array;
+    require(arr->type == GML_MODERN_ARRAY);
+    if (arr->modern.length == 0) return RValue_makeUndefined();
+    RValue value = arr->modern.data[0]; // its reference goes to the caller
+    arr->modern.length--;
+    memmove(&arr->modern.data[0], &arr->modern.data[1], sizeof(RValue) * (size_t) arr->modern.length);
+    return value;
+}
+
+static RValue builtin_array_shuffle_ext(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("array_shuffle_ext", 1, RValue_makeReal(0.0));
+    if (args[0].type != RVALUE_ARRAY || args[0].array == nullptr) return RValue_makeReal(0.0);
+    GMLArray* arr = args[0].array;
+    int32_t length = GMLArray_length1D(arr);
+    int32_t from = argCount > 1 ? RValue_toInt32(args[1]) : 0;
+    if (from < 0) from = length + from < 0 ? 0 : length + from;
+    int32_t count = argCount > 2 ? RValue_toInt32(args[2]) : length - from;
+    if (count > length - from) count = length - from;
+    for (int32_t i = count - 1; i > 0; i--) {
+        int32_t j = (int32_t) (Random_nextUInt32(&ctx->runner->random) % (uint32_t) (i + 1));
+        RValue temp = *GMLArray_slot(arr, from + i);
+        *GMLArray_slot(arr, from + i) = *GMLArray_slot(arr, from + j);
+        *GMLArray_slot(arr, from + j) = temp;
+    }
+    return RValue_makeReal(count > 0 ? count : 0);
+}
+
+// A path's last separator, or null
+static char* lastSeparator(char* path) {
+    char* backslash = strrchr(path, '\\');
+    char* slash = strrchr(path, '/');
+    if (backslash == nullptr) return slash;
+    return slash == nullptr || backslash > slash ? backslash : slash;
+}
+
+static RValue builtin_filename_path(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("filename_path", 1, RValue_makeOwnedString(safeStrdup("")));
+    char* path = RValue_toString(args[0], ctx->dataWin);
+    char* last = lastSeparator(path);
+    if (last != nullptr) last[1] = '\0'; else path[0] = '\0';
+    return RValue_makeOwnedString(path);
+}
+
+static RValue builtin_filename_dir(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("filename_dir", 1, RValue_makeOwnedString(safeStrdup("")));
+    char* path = RValue_toString(args[0], ctx->dataWin);
+    char* last = lastSeparator(path);
+    if (last != nullptr) last[0] = '\0'; else path[0] = '\0';
+    return RValue_makeOwnedString(path);
+}
+
+static RValue builtin_filename_ext(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("filename_ext", 1, RValue_makeOwnedString(safeStrdup("")));
+    char* path = RValue_toString(args[0], ctx->dataWin);
+    char* dot = strrchr(path, '.');
+    char* separator = lastSeparator(path);
+    RValue result = RValue_makeOwnedString(safeStrdup(dot != nullptr && (separator == nullptr || dot > separator) ? dot : ""));
+    free(path);
+    return result;
+}
+
+// string_pos_ext(substr, str, startpos): searches after startpos (from 1)
+static RValue builtin_string_pos_ext(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("string_pos_ext", 3, RValue_makeReal(0.0));
+    char* needle = RValue_toString(args[0], ctx->dataWin);
+    char* haystack = RValue_toString(args[1], ctx->dataWin);
+    int32_t skip = RValue_toInt32(args[2]);
+    char* from = haystack;
+    while (skip-- > 0 && *from != '\0') {
+        from++;
+        while ((*from & 0xC0) == 0x80) from++;
+    }
+    char* found = needle[0] != '\0' ? strstr(from, needle) : nullptr;
+    GMLReal result = found != nullptr ? (GMLReal) (TextUtils_utf8CodepointCount(haystack, (int32_t) (found - haystack)) + 1) : 0.0;
+    free(haystack);
+    free(needle);
+    return RValue_makeReal(result);
+}
+
+static RValue builtin_string_trim(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("string_trim", 1, RValue_makeOwnedString(safeStrdup("")));
+    char* text = RValue_toString(args[0], ctx->dataWin);
+    size_t start = 0, end = strlen(text);
+    while (start < end && strchr(" \t\r\n\v\f", text[start]) != nullptr) start++;
+    while (end > start && strchr(" \t\r\n\v\f", text[end - 1]) != nullptr) end--;
+    memmove(text, text + start, end - start);
+    text[end - start] = '\0';
+    return RValue_makeOwnedString(text);
+}
+
+static RValue builtin_point_in_triangle(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("point_in_triangle", 8, RValue_makeBool(false));
+    GMLReal v[8];
+    repeat(8, i) v[i] = RValue_toReal(args[i]);
+    GMLReal a = (v[0] - v[4]) * (v[3] - v[5]) - (v[2] - v[4]) * (v[1] - v[5]);
+    GMLReal b = (v[0] - v[6]) * (v[5] - v[7]) - (v[4] - v[6]) * (v[1] - v[7]);
+    GMLReal c = (v[0] - v[2]) * (v[7] - v[3]) - (v[6] - v[2]) * (v[1] - v[3]);
+    return RValue_makeBool(!((a < 0 || b < 0 || c < 0) && (a > 0 || b > 0 || c > 0)));
+}
+
+// matrix_build(x, y, z, xrotation, yrotation, zrotation, xscale, yscale, zscale): scaled, turned about z, x, y, then moved
+static RValue builtin_matrix_build(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("matrix_build", 9, RValue_makeUndefined());
+    float v[9];
+    repeat(9, i) v[i] = (float) RValue_toReal(args[i]);
+    float rad = (float) (-M_PI / 180.0); // GameMaker turns the other way
+    float sx = sinf(v[3] * rad), cx = cosf(v[3] * rad), sy = sinf(v[4] * rad), cy = cosf(v[4] * rad), sz = sinf(v[5] * rad), cz = cosf(v[5] * rad);
+    Matrix4f m;
+    Matrix4f_identity(&m);
+    m.m[0] = v[6] * (cz * cy + sz * sx * sy);
+    m.m[1] = v[6] * (sz * cx);
+    m.m[2] = v[6] * (sz * sx * cy - cz * sy);
+    m.m[4] = v[7] * (cz * sx * sy - sz * cy);
+    m.m[5] = v[7] * (cz * cx);
+    m.m[6] = v[7] * (cz * sx * cy + sz * sy);
+    m.m[8] = v[8] * (cx * sy);
+    m.m[9] = v[8] * -sx;
+    m.m[10] = v[8] * (cx * cy);
+    m.m[12] = v[0];
+    m.m[13] = v[1];
+    m.m[14] = v[2];
+    return RValue_makeArray(matrixToGml(ctx->dataWin, &m));
+}
+
+static RValue builtin_matrix_transform_vertex(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("matrix_transform_vertex", 4, RValue_makeUndefined());
+    if (!rvalueIsMatrix(args[0])) return RValue_makeUndefined();
+    Matrix4f m;
+    matrixFromGml(&m, args[0].array);
+    float v[4] = {(float) RValue_toReal(args[1]), (float) RValue_toReal(args[2]), (float) RValue_toReal(args[3]), argCount > 4 ? (float) RValue_toReal(args[4]) : 1.0f};
+    int32_t size = argCount > 4 ? 4 : 3;
+    RValue result = RValue_makeArray(GMLArray_create(ctx->dataWin, size));
+    repeat(size, r) GMLArray_setOnArrayRef(&result, r, RValue_makeReal(m.m[r] * v[0] + m.m[4 + r] * v[1] + m.m[8 + r] * v[2] + m.m[12 + r] * v[3]));
+    return result;
+}
+
+static RValue builtin_instanceof(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("instanceof", 1, RValue_makeUndefined());
+    if (args[0].type == RVALUE_METHOD) return RValue_makeString("function");
+    if (args[0].type != RVALUE_STRUCT || args[0].structInst == nullptr) {
+        return args[0].type != RVALUE_UNDEFINED && VM_findInstanceByTarget(ctx, RValue_toInt32(args[0])) != nullptr ? RValue_makeString("instance") : RValue_makeUndefined();
+    }
+    int32_t constructor = args[0].structInst->constructorCodeIndex;
+    if (constructor <= 0 || (uint32_t) constructor >= ctx->dataWin->code.count) return RValue_makeString("struct");
+    const char* name = ctx->dataWin->code.entries[constructor].name;
+    if (strncmp(name, "gml_Script_", 11) == 0) name += 11;
+    if (strncmp(name, "___struct___", 12) == 0) return RValue_makeString("struct");
+    return RValue_makeOwnedString(safeStrdup(name));
+}
+
+// method_call(method, array_args, [offset], [num_args]) and script_execute_ext, which is the same for a script
+static RValue builtin_method_call(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("method_call", 1, RValue_makeUndefined());
+    GMLArray* values = argCount > 1 && args[1].type == RVALUE_ARRAY ? args[1].array : nullptr;
+    int32_t length = values != nullptr ? GMLArray_length1D(values) : 0;
+    int32_t from = argCount > 2 ? RValue_toInt32(args[2]) : 0;
+    if (from < 0) from += length;
+    if (from < 0) from = 0;
+    int32_t count = argCount > 3 ? RValue_toInt32(args[3]) : length - from;
+    if (count > length - from) count = length - from;
+    if (count < 0) count = 0;
+    RValue* call = (RValue*) safeCalloc((size_t) count + 1, sizeof(RValue));
+    call[0] = args[0];
+    call[0].ownsReference = false;
+    repeat(count, i) call[i + 1] = RValue_makeIndependent(*GMLArray_slot(values, from + i));
+
+    Instance* savedSelf = ctx->currentCallFrame->self;
+#if IS_WAD17_OR_HIGHER_ENABLED
+    if (args[0].type == RVALUE_METHOD && args[0].method != nullptr && args[0].method->boundInstanceId > 0) {
+        Instance* bound = VM_findInstanceByTarget(ctx, args[0].method->boundInstanceId);
+        if (bound != nullptr) ctx->currentCallFrame->self = bound;
+    }
+#endif
+    RValue result = builtin_script_execute(ctx, call, count + 1);
+    ctx->currentCallFrame->self = savedSelf;
+    repeat(count, freeIndex) RValue_free(&call[freeIndex + 1]);
+    free(call);
+    return result;
+}
+
+// Not done yet: games run without them, with a difference in looks or sound.
+STUB_RETURN_UNDEFINED(gpu_set_texrepeat)
+STUB_RETURN_UNDEFINED(gpu_set_texrepeat_ext)
+STUB_RETURN_UNDEFINED(gpu_set_tex_filter_ext)
+STUB_RETURN_UNDEFINED(gpu_set_tex_mip_enable)
+STUB_RETURN_UNDEFINED(gpu_set_tex_mip_enable_ext)
+STUB_RETURN_ZERO(gpu_get_tex_mip_enable)
+STUB_RETURN_UNDEFINED(gpu_set_cullmode)
+STUB_RETURN_UNDEFINED(gpu_set_ztestenable)
+STUB_RETURN_UNDEFINED(gpu_set_zwriteenable)
+STUB_RETURN_UNDEFINED(audio_listener_orientation)
+// GameMaker's own debug windows
+STUB_RETURN_UNDEFINED(show_debug_overlay)
+STUB_RETURN_FALSE(is_debug_overlay_open)
+STUB_RETURN_FALSE(is_mouse_over_debug_overlay)
+STUB_RETURN_FALSE(is_keyboard_used_debug_overlay)
+STUB_RETURN_UNDEFINED(ref_create)
+STUB_RETURN_UNDEFINED(dbg_view)
+STUB_RETURN_UNDEFINED(dbg_section)
+STUB_RETURN_UNDEFINED(dbg_section_delete)
+STUB_RETURN_UNDEFINED(dbg_button)
+STUB_RETURN_UNDEFINED(dbg_checkbox)
+STUB_RETURN_UNDEFINED(dbg_color)
+STUB_RETURN_UNDEFINED(dbg_same_line)
+STUB_RETURN_UNDEFINED(dbg_slider)
+STUB_RETURN_UNDEFINED(dbg_text)
+STUB_RETURN_UNDEFINED(dbg_text_input)
+STUB_RETURN_UNDEFINED(dbg_watch)
 
 void VMBuiltins_registerAll(VMContext* ctx) {
     PortHub_registerExtra(ctx);
@@ -26059,6 +26380,61 @@ void VMBuiltins_registerAll(VMContext* ctx) {
     VM_registerBuiltin(ctx, "layer_sequence_get_x", builtin_layer_sequence_get_x);
     VM_registerBuiltin(ctx, "layer_sequence_get_y", builtin_layer_sequence_get_y);
     VM_registerBuiltin(ctx, "layer_sequence_x", builtin_layer_sequence_x);
+    VM_registerBuiltin(ctx, "layer_sequence_get_instance", builtin_layer_sequence_get_instance);
+    VM_registerBuiltin(ctx, "sequence_get", builtin_sequence_get);
+    VM_registerBuiltin(ctx, "sequence_exists", builtin_sequence_exists);
+    VM_registerBuiltin(ctx, "layer_sequence_exists", builtin_layer_sequence_exists);
+    VM_registerBuiltin(ctx, "layer_sequence_headpos", builtin_layer_sequence_headpos);
+    VM_registerBuiltin(ctx, "audio_emitter_get_gain", builtin_audio_emitter_get_gain);
+    VM_registerBuiltin(ctx, "audio_emitter_get_x", builtin_audio_emitter_get_x);
+    VM_registerBuiltin(ctx, "audio_emitter_get_y", builtin_audio_emitter_get_y);
+    VM_registerBuiltin(ctx, "audio_emitter_get_z", builtin_audio_emitter_get_z);
+    VM_registerBuiltin(ctx, "audio_play_sound_ext", builtin_audio_play_sound_ext);
+    VM_registerBuiltin(ctx, "array_shift", builtin_array_shift);
+    VM_registerBuiltin(ctx, "array_shuffle_ext", builtin_array_shuffle_ext);
+    VM_registerBuiltin(ctx, "filename_path", builtin_filename_path);
+    VM_registerBuiltin(ctx, "filename_dir", builtin_filename_dir);
+    VM_registerBuiltin(ctx, "filename_ext", builtin_filename_ext);
+    VM_registerBuiltin(ctx, "string_pos_ext", builtin_string_pos_ext);
+    VM_registerBuiltin(ctx, "string_trim", builtin_string_trim);
+    VM_registerBuiltin(ctx, "point_in_triangle", builtin_point_in_triangle);
+    VM_registerBuiltin(ctx, "matrix_build", builtin_matrix_build);
+    VM_registerBuiltin(ctx, "matrix_transform_vertex", builtin_matrix_transform_vertex);
+    VM_registerBuiltin(ctx, "instanceof", builtin_instanceof);
+    VM_registerBuiltin(ctx, "method_call", builtin_method_call);
+    VM_registerBuiltin(ctx, "layer_sequence_y", builtin_layer_sequence_y);
+    VM_registerBuiltin(ctx, "layer_sequence_xscale", builtin_layer_sequence_xscale);
+    VM_registerBuiltin(ctx, "layer_sequence_yscale", builtin_layer_sequence_yscale);
+    VM_registerBuiltin(ctx, "layer_sequence_angle", builtin_layer_sequence_angle);
+    VM_registerBuiltin(ctx, "layer_sequence_speedscale", builtin_layer_sequence_speedscale);
+    VM_registerBuiltin(ctx, "layer_sequence_headdir", builtin_layer_sequence_headdir);
+    VM_registerBuiltin(ctx, "gpu_set_texrepeat", builtin_gpu_set_texrepeat);
+    VM_registerBuiltin(ctx, "gpu_set_texrepeat_ext", builtin_gpu_set_texrepeat_ext);
+    VM_registerBuiltin(ctx, "gpu_set_tex_filter_ext", builtin_gpu_set_tex_filter_ext);
+    VM_registerBuiltin(ctx, "gpu_set_tex_mip_enable", builtin_gpu_set_tex_mip_enable);
+    VM_registerBuiltin(ctx, "gpu_set_tex_mip_enable_ext", builtin_gpu_set_tex_mip_enable_ext);
+    VM_registerBuiltin(ctx, "gpu_get_tex_mip_enable", builtin_gpu_get_tex_mip_enable);
+    VM_registerBuiltin(ctx, "gpu_set_cullmode", builtin_gpu_set_cullmode);
+    VM_registerBuiltin(ctx, "gpu_set_ztestenable", builtin_gpu_set_ztestenable);
+    VM_registerBuiltin(ctx, "gpu_set_zwriteenable", builtin_gpu_set_zwriteenable);
+    VM_registerBuiltin(ctx, "audio_listener_orientation", builtin_audio_listener_orientation);
+    VM_registerBuiltin(ctx, "show_debug_overlay", builtin_show_debug_overlay);
+    VM_registerBuiltin(ctx, "is_debug_overlay_open", builtin_is_debug_overlay_open);
+    VM_registerBuiltin(ctx, "is_mouse_over_debug_overlay", builtin_is_mouse_over_debug_overlay);
+    VM_registerBuiltin(ctx, "is_keyboard_used_debug_overlay", builtin_is_keyboard_used_debug_overlay);
+    VM_registerBuiltin(ctx, "ref_create", builtin_ref_create);
+    VM_registerBuiltin(ctx, "dbg_view", builtin_dbg_view);
+    VM_registerBuiltin(ctx, "dbg_section", builtin_dbg_section);
+    VM_registerBuiltin(ctx, "dbg_section_delete", builtin_dbg_section_delete);
+    VM_registerBuiltin(ctx, "dbg_button", builtin_dbg_button);
+    VM_registerBuiltin(ctx, "dbg_checkbox", builtin_dbg_checkbox);
+    VM_registerBuiltin(ctx, "dbg_color", builtin_dbg_color);
+    VM_registerBuiltin(ctx, "dbg_same_line", builtin_dbg_same_line);
+    VM_registerBuiltin(ctx, "dbg_slider", builtin_dbg_slider);
+    VM_registerBuiltin(ctx, "dbg_text", builtin_dbg_text);
+    VM_registerBuiltin(ctx, "dbg_text_input", builtin_dbg_text_input);
+    VM_registerBuiltin(ctx, "dbg_watch", builtin_dbg_watch);
+    VM_registerBuiltin(ctx, "script_execute_ext", builtin_method_call);
     VM_registerBuiltin(ctx, "layer_script_end", builtin_layer_script_end);
     VM_registerBuiltin(ctx, "layer_background_create", builtin_layer_background_create);
     VM_registerBuiltin(ctx, "layer_background_exists", builtin_layer_background_exists);

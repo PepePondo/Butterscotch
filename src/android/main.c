@@ -58,6 +58,8 @@ static JavaVM* gJvm = nullptr;
 static jclass gNativeClass = nullptr;
 static jmethodID gOnTitleChangedMethod = nullptr;
 static jmethodID gOnGameSizeChangedMethod = nullptr;
+static int32_t gReportedGameW = 0;
+static int32_t gReportedGameH = 0;
 
 static JNIEnv* getEnvNoAttach(void) {
     if (gJvm == nullptr) return nullptr;
@@ -377,7 +379,9 @@ static bool startRunnerFromPath(const char* dataWinPath, const char* savesPath, 
 
     JNIEnv* env = getEnvNoAttach();
     if (env != nullptr && gNativeClass != nullptr && gOnGameSizeChangedMethod != nullptr) {
-        (*env)->CallStaticVoidMethod(env, gNativeClass, gOnGameSizeChangedMethod, (jint) dataWin->gen8.defaultWindowWidth, (jint) dataWin->gen8.defaultWindowHeight);
+        gReportedGameW = (int32_t) dataWin->gen8.defaultWindowWidth;
+        gReportedGameH = (int32_t) dataWin->gen8.defaultWindowHeight;
+        (*env)->CallStaticVoidMethod(env, gNativeClass, gOnGameSizeChangedMethod, (jint) gReportedGameW, (jint) gReportedGameH);
     }
 
     Runner_initFirstRoom(runner);
@@ -690,7 +694,7 @@ static bool performGameChange(const char* workingDirectory, char* launchParamete
     return ok;
 }
 
-JNIEXPORT jint JNICALL JNI_FN(stepAndDraw)(MAYBE_UNUSED JNIEnv* env, MAYBE_UNUSED jclass cls, jint winW, jint winH, jfloat deltaTime) {
+JNIEXPORT jint JNICALL JNI_FN(stepAndDraw)(JNIEnv* env, MAYBE_UNUSED jclass cls, jint winW, jint winH, jfloat deltaTime) {
     Runner* runner = gRunner;
     runner->deltaTime = deltaTime * 1000000;
 
@@ -786,6 +790,18 @@ JNIEXPORT jint JNICALL JNI_FN(stepAndDraw)(MAYBE_UNUSED JNIEnv* env, MAYBE_UNUSE
     Runner_drawPost(runner, winW, winH);
     runner->renderer->vtable->endFrameEnd(runner->renderer);
     Runner_drawGUI(runner, winW, winH, gameW, gameH);
+
+    // The size the game starts with can be its first room's (1x1 in Void War), so follow the picture it really draws.
+    // A game that draws its application surface itself fits it to the window, which stays as it was unless it was that small.
+    if (runner->usingAppSurface && (runner->appSurfaceAutoDraw || gReportedGameW < 64 || gReportedGameH < 64)) {
+        int32_t w = runner->applicationWidth;
+        int32_t h = runner->applicationHeight;
+        if (w > 1 && h > 1 && (w != gReportedGameW || h != gReportedGameH) && gNativeClass != nullptr && gOnGameSizeChangedMethod != nullptr) {
+            gReportedGameW = w;
+            gReportedGameH = h;
+            (*env)->CallStaticVoidMethod(env, gNativeClass, gOnGameSizeChangedMethod, (jint) w, (jint) h);
+        }
+    }
 
     // Only present this frame when there isn't a room change queued, to match the original runner
     bool shouldSwap = (runner->pendingRoom == -1);

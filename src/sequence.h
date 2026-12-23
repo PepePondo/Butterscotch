@@ -25,7 +25,15 @@ typedef struct RuntimeSequence {
     bool transformDirty;
     uint32_t references;
     SequenceNode* nodes;
+    struct Instance* view; // what scripts get from layer_sequence_get_instance
+    float viewHead, viewDirection, viewSpeed; // the values last written there
 } RuntimeSequence;
+
+// The structs scripts see of an asset, its tracks and keyframes; "key" is the C struct.
+typedef struct {
+    const void* key;
+    struct Instance* value;
+} SequenceAssetView;
 
 float AnimCurveChannel_evaluate(const AnimCurveChannel* channel, float x);
 int32_t Sequence_create(struct Runner* runner, int32_t layerId, int32_t assetIndex, float x, float y);
@@ -36,5 +44,8 @@ void Sequence_setPaused(RuntimeSequence* sequence, bool paused);
 void Sequence_play(RuntimeSequence* sequence);
 void Sequence_stepRoom(struct Runner* runner);
 void Sequence_draw(RuntimeSequence* sequence);
+struct Instance* Sequence_getAssetView(struct Runner* runner, int32_t assetIndex);
+struct Instance* Sequence_getInstanceView(RuntimeSequence* sequence);
+void Sequence_setHead(RuntimeSequence* sequence, float head);
 
 #endif
