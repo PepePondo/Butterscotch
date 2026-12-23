@@ -24595,6 +24595,18 @@ static RValue builtin_event_perform_object(VMContext* ctx, RValue* args, int32_t
     return RValue_makeReal(0.0);
 }
 
+static RValue builtin_date_get_weekday(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("date_get_weekday", 1, RValue_makeUndefined());
+    struct tm parts;
+    if (!dateGetParts(ctx, args[0], &parts)) return RValue_makeReal(NAN);
+    return RValue_makeReal(parts.tm_wday); // 0 is Sunday in both
+}
+
+// Games use it to choose a vsync setting, which the runner ignores. 60 is what they expect of an ordinary screen.
+static RValue builtin_porthub_display_frequency(MAYBE_UNUSED VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
+    return RValue_makeReal(60);
+}
+
 static RValue builtin_date_get_day_of_year(VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("date_get_day_of_year", 1, RValue_makeUndefined());
     struct tm parts;
@@ -24822,6 +24834,8 @@ static void PortHub_registerExtra(VMContext* ctx) {
     VM_registerBuiltin(ctx, "application_get_position", builtin_application_get_position);
     VM_registerBuiltin(ctx, "string_last_pos", builtin_string_last_pos);
     VM_registerBuiltin(ctx, "event_perform_object", builtin_event_perform_object);
+    VM_registerBuiltin(ctx, "date_get_weekday", builtin_date_get_weekday);
+    VM_registerBuiltin(ctx, "display_get_frequency", builtin_porthub_display_frequency);
     VM_registerBuiltin(ctx, "date_get_day_of_year", builtin_date_get_day_of_year);
     VM_registerBuiltin(ctx, "date_get_week", builtin_date_get_week);
     VM_registerBuiltin(ctx, "load_csv", builtin_load_csv);

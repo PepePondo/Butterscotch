@@ -258,15 +258,42 @@ static char* convertFragmentShaderToES3(const char* shaderSource) {
 }
 #endif
 
+#if defined(__ANDROID__)
+// PortHub: GLSL ES 1.00 has dFdx, dFdy and fwidth only behind an extension, which has to be turned on before any code.
+// GameMaker's own runner adds it; its text shaders (__yy_sdf_shader) don't. Returns nullptr when nothing needs adding.
+static char* withDerivatives(GLenum type, const char* source) {
+    if (type != GL_FRAGMENT_SHADER || strstr(source, "#version 300") != nullptr || strstr(source, "GL_OES_standard_derivatives") != nullptr) return nullptr;
+    if (strstr(source, "dFdx") == nullptr && strstr(source, "dFdy") == nullptr && strstr(source, "fwidth") == nullptr) return nullptr;
+    const char* version = strstr(source, "#version");
+    const char* lineEnd = version != nullptr ? strchr(version, '\n') : nullptr;
+    size_t head = lineEnd != nullptr ? (size_t) (lineEnd + 1 - source) : 0;
+    const char* extension = "#extension GL_OES_standard_derivatives : enable\n";
+    size_t extensionLength = strlen(extension);
+    size_t length = strlen(source);
+    char* out = (char *)safeMalloc(length + extensionLength + 1);
+    memcpy(out, source, head);
+    memcpy(out + head, extension, extensionLength);
+    memcpy(out + head + extensionLength, source + head, length - head + 1);
+    return out;
+}
+#endif
+
 static GLuint compileShader(GLenum type, const char* source, bool* ok) {
     #ifdef PLATFORM_VITA
     const char* actualSource = fixShaderForVita(source);
     #else
     const char* actualSource = source;
     #endif
+    #if defined(__ANDROID__)
+    char* patchedSource = withDerivatives(type, source);
+    if (patchedSource != nullptr) actualSource = patchedSource;
+    #endif
     GLuint shader = glCreateShader(type);
     glShaderSource(shader, 1, &actualSource, nullptr);
     glCompileShader(shader);
+    #if defined(__ANDROID__)
+    free(patchedSource); // GL keeps a copy of its own
+    #endif
 
     GLint success;
     glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
