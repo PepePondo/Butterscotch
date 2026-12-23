@@ -375,6 +375,7 @@ static const BuiltinVarEntry BUILTIN_VAR_TABLE[] = {
     { "image_speed", BUILTIN_VAR_IMAGE_SPEED },
     { "image_xscale", BUILTIN_VAR_IMAGE_XSCALE },
     { "image_yscale", BUILTIN_VAR_IMAGE_YSCALE },
+    { "in_sequence", BUILTIN_VAR_IN_SEQUENCE },
     { "infinity", BUILTIN_VAR_INFINITY },
     { "instance_count", BUILTIN_VAR_INSTANCE_COUNT },
     { "instance_id", BUILTIN_VAR_INSTANCE_ID },
@@ -444,6 +445,7 @@ static const BuiltinVarEntry BUILTIN_VAR_TABLE[] = {
     { "room_speed", BUILTIN_VAR_ROOM_SPEED },
     { "room_width", BUILTIN_VAR_ROOM_WIDTH },
     { "score", BUILTIN_VAR_SCORE },
+    { "sequence_instance", BUILTIN_VAR_SEQUENCE_INSTANCE },
     { "solid", BUILTIN_VAR_SOLID },
     { "speed", BUILTIN_VAR_SPEED },
     { "sprite_height", BUILTIN_VAR_SPRITE_HEIGHT },
@@ -534,6 +536,8 @@ bool VMBuiltins_isInstanceScopedBuiltinVar(int16_t builtinVarId) {
         case BUILTIN_VAR_GRAVITY_DIRECTION:
         case BUILTIN_VAR_OBJECT_INDEX:
         case BUILTIN_VAR_ID:
+        case BUILTIN_VAR_IN_SEQUENCE:
+        case BUILTIN_VAR_SEQUENCE_INSTANCE:
         case BUILTIN_VAR_ALARM:
         case BUILTIN_VAR_SOLID:
         case BUILTIN_VAR_VISIBLE:
@@ -852,6 +856,12 @@ RValue VMBuiltins_getVariable(VMContext* ctx, Instance* inst, int16_t builtinVar
         case BUILTIN_VAR_MASK_INDEX:
             if (inst == nullptr) break;
             return RValue_makeReal((GMLReal) inst->maskIndex);
+        case BUILTIN_VAR_IN_SEQUENCE:
+            return RValue_makeBool(inst != nullptr && inst->sequenceControlled);
+        case BUILTIN_VAR_SEQUENCE_INSTANCE: {
+            Instance* view = inst != nullptr && inst->sequenceControlled ? Sequence_getInstanceView(Sequence_find(runner, inst->sequenceElementId)) : nullptr;
+            return view != nullptr ? RValue_makeStructWeak(view) : RValue_makeUndefined();
+        }
         case BUILTIN_VAR_ID:
             if (inst == nullptr) break;
             return RValue_makeInstanceId((int32_t) inst->instanceId);
@@ -4860,6 +4870,10 @@ static RValue builtin_method_get_self(VMContext* ctx, RValue* args, int32_t argC
     REQUIRE_ARGC_AT_LEAST("method_get_self", 1, RValue_makeInt32(INSTANCE_NOONE));
     if (args[0].type != RVALUE_METHOD || args[0].method == nullptr)
         return RValue_makeInt32(INSTANCE_NOONE);
+    if (args[0].method->boundInstanceId > 0) {
+        Instance* bound = VM_findInstanceByTarget(ctx, args[0].method->boundInstanceId);
+        if (bound != nullptr && bound->objectIndex == STRUCT_OBJECT_INDEX) return RValue_makeStructAndIncRef(bound);
+    }
     return RValue_makeInstanceRef(args[0].method->boundInstanceId);
 }
 #endif
@@ -17897,11 +17911,19 @@ static RValue builtin_array_create(VMContext* ctx, RValue* args, int32_t argCoun
     return arr;
 }
 
+// "self", "other" and a method's instance as a value. A struct has to stay a struct: scripts compare it
+// (menu == self), ask is_struct() of it and keep it alive by storing it.
+static RValue instanceAsValue(VMContext* ctx, Instance* inst) {
+    if (inst->objectIndex == STRUCT_OBJECT_INDEX && inst != ctx->globalScopeInstance) return RValue_makeStructAndIncRef(inst);
+    return RValue_makeInstanceRef((int32_t) inst->instanceId);
+}
+
+
 // @@This@@ - GMS2 internal function returning the current instance's ID.
 // Emitted by the GMS2 compiler for expressions like `self` when used as a value.
 static RValue builtin_This(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
     Instance* instance = (Instance *)requireNotNullMessage(ctx->currentCallFrame->self, "Called @@This@@ while there isn't a current instance on the context!");
-    return RValue_makeInstanceRef((int32_t) instance->instanceId);
+    return instanceAsValue(ctx, instance);
 }
 
 // @@Global@@ - GMS2 internal function returning the "global" instance's ID.
@@ -17913,10 +17935,10 @@ static RValue builtin_Global(MAYBE_UNUSED VMContext* ctx, MAYBE_UNUSED RValue* a
 // Falls back to the current instance when there is no other (matches GML semantics outside with/collision).
 static RValue builtin_Other(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
     Instance* other = ctx->currentCallFrame->other;
-    if (other != nullptr) return RValue_makeInstanceRef((int32_t) other->instanceId);
+    if (other != nullptr) return instanceAsValue(ctx, other);
     Instance* inst = ctx->currentCallFrame->self;
     if (inst == nullptr) return RValue_makeInt32(INSTANCE_SELF);
-    return RValue_makeInstanceRef((int32_t) inst->instanceId);
+    return instanceAsValue(ctx, inst);
 }
 
 #if IS_WAD17_OR_HIGHER_ENABLED
@@ -25131,7 +25153,11 @@ static RValue builtin_method_call(VMContext* ctx, RValue* args, int32_t argCount
     int32_t count = argCount > 3 ? RValue_toInt32(args[3]) : length - from;
     if (count > length - from) count = length - from;
     if (count < 0) count = 0;
-    RValue* call = (RValue*) safeCalloc((size_t) count + 1, sizeof(RValue));
+    // Scripts read their arguments off the VM's stack, so that's where the values go
+    uint32_t base = ctx->stack.top;
+    requireMessage(base + (uint32_t) count + 1 <= VM_STACK_SIZE, "Out of room for method_call's arguments");
+    RValue* call = &ctx->stack.slots[base];
+    ctx->stack.top += count + 1;
     call[0] = args[0];
     call[0].ownsReference = false;
     repeat(count, i) call[i + 1] = RValue_makeIndependent(*GMLArray_slot(values, from + i));
@@ -25145,8 +25171,8 @@ static RValue builtin_method_call(VMContext* ctx, RValue* args, int32_t argCount
 #endif
     RValue result = builtin_script_execute(ctx, call, count + 1);
     ctx->currentCallFrame->self = savedSelf;
-    repeat(count, freeIndex) RValue_free(&call[freeIndex + 1]);
-    free(call);
+    for (uint32_t slot = base + 1; slot < ctx->stack.top; slot++) RValue_free(&ctx->stack.slots[slot]);
+    ctx->stack.top = base;
     return result;
 }
 
@@ -25161,6 +25187,9 @@ STUB_RETURN_UNDEFINED(gpu_set_cullmode)
 STUB_RETURN_UNDEFINED(gpu_set_ztestenable)
 STUB_RETURN_UNDEFINED(gpu_set_zwriteenable)
 STUB_RETURN_UNDEFINED(audio_listener_orientation)
+STUB_RETURN_UNDEFINED(display_mouse_lock)
+STUB_RETURN_UNDEFINED(display_mouse_unlock)
+STUB_RETURN_UNDEFINED(steam_update)
 // GameMaker's own debug windows
 STUB_RETURN_UNDEFINED(show_debug_overlay)
 STUB_RETURN_FALSE(is_debug_overlay_open)
@@ -26435,6 +26464,9 @@ void VMBuiltins_registerAll(VMContext* ctx) {
     VM_registerBuiltin(ctx, "dbg_text_input", builtin_dbg_text_input);
     VM_registerBuiltin(ctx, "dbg_watch", builtin_dbg_watch);
     VM_registerBuiltin(ctx, "script_execute_ext", builtin_method_call);
+    VM_registerBuiltin(ctx, "display_mouse_lock", builtin_display_mouse_lock);
+    VM_registerBuiltin(ctx, "display_mouse_unlock", builtin_display_mouse_unlock);
+    VM_registerBuiltin(ctx, "steam_update", builtin_steam_update);
     VM_registerBuiltin(ctx, "layer_script_end", builtin_layer_script_end);
     VM_registerBuiltin(ctx, "layer_background_create", builtin_layer_background_create);
     VM_registerBuiltin(ctx, "layer_background_exists", builtin_layer_background_exists);

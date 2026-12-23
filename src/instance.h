@@ -45,6 +45,7 @@ struct Instance {
     uint16_t activeAlarmMask;
     bool cleanupEventFired;
     bool sequenceControlled;
+    int32_t sequenceElementId; // the sequence that made it, when sequenceControlled
     int32_t maskIndex; // collision mask sprite override (-1 = use spriteIndex)
     int32_t* collisionCells; // Used to track where we are
     uint32_t lastCollisionQueryId;

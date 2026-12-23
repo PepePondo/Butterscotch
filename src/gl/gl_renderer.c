@@ -357,8 +357,7 @@ static void flushBatch(GLRenderer* gl) {
         GMLShader* shader = &modernGl->gmlShaders[gl->base.currentShader];
 
         GLShaderUniform* uniform = shader->gmBaseTexture;
-        if (uniform != nullptr)
-            glActiveTexture(GL_TEXTURE0 + uniform->samplerSlot);
+        glActiveTexture(GL_TEXTURE0 + (uniform != nullptr ? uniform->samplerSlot : 0));
         glBindTexture(GL_TEXTURE_2D, modernGl->currentTextureId);
     } else {
         glActiveTexture(GL_TEXTURE1);
@@ -547,7 +546,7 @@ static void glPrimitiveEnd(Renderer* renderer) {
 
         GLShaderUniform* sampler = renderer->currentShader == -1 ? nullptr
             : modernGl->gmlShaders[renderer->currentShader].gmBaseTexture;
-        glActiveTexture(sampler ? GL_TEXTURE0 + sampler->samplerSlot : GL_TEXTURE1);
+        glActiveTexture(renderer->currentShader == -1 ? GL_TEXTURE1 : GL_TEXTURE0 + (sampler != nullptr ? sampler->samplerSlot : 0));
         glBindTexture(GL_TEXTURE_2D, textureId);
         glBindBuffer(GL_ARRAY_BUFFER, modernGl->vbo);
         glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(count * sizeof(GlVertex)), modernGl->primitiveVertices, GL_DYNAMIC_DRAW);
@@ -660,7 +659,9 @@ static bool compileProgram(GMLShader* gmlShader, const char* name, const char* v
     glDeleteShader(vertShaderT);
     glDeleteShader(fragShaderT);
     //Texture Set Stage BS has to be done bruh :(
-    int32_t samplerIndex = 0;
+    // Slot 0 always belongs to the texture being drawn, also when the shader doesn't read it: its own samplers
+    // would otherwise be overwritten by whatever is drawn with it.
+    int32_t samplerIndex = 1;
     GLint uniformCount;
     glGetProgramiv(shaderId, GL_ACTIVE_UNIFORMS, &uniformCount);
 
@@ -686,9 +687,9 @@ static bool compileProgram(GMLShader* gmlShader, const char* name, const char* v
 
         if (type == GL_SAMPLER_2D) {
             glUseProgram(shaderId);
-            glUniform1i(gmlShader->uniforms[b].location, samplerIndex);
-            gmlShader->uniforms[b].samplerSlot = samplerIndex;
-            samplerIndex += 1;
+            int32_t samplerSlot = strcmp(uniformName, "gm_BaseTexture") == 0 ? 0 : samplerIndex++;
+            glUniform1i(gmlShader->uniforms[b].location, samplerSlot);
+            gmlShader->uniforms[b].samplerSlot = samplerSlot;
         }
 
         if (strcmp(uniformName, "gm_BaseTexture") == 0)
@@ -2178,7 +2179,8 @@ static void glDrawVertexBuffer(MAYBE_UNUSED Renderer* renderer, VertexBuffer* bu
         drawTexture = gl->whiteTexture;
     }
 
-    glActiveTexture(GL_TEXTURE1);
+    // Our own shader reads slot 1, a game's shader slot 0
+    glActiveTexture(gl->base.currentShader == -1 ? GL_TEXTURE1 : GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, drawTexture);
 
     int vertexCount = buffer->size / buffer->format->stride;
@@ -3433,8 +3435,8 @@ static void glTextureSetStage(Renderer* renderer, int32_t slot, uint32_t texHand
     }
     glActiveTexture(GL_TEXTURE0 + slot);
     glBindTexture(GL_TEXTURE_2D, texID);
-    glActiveTexture(GL_TEXTURE1);
-
+    // Textures loaded before the draw go through the active slot, so leave the one every draw sets again
+    glActiveTexture(GL_TEXTURE0);
 }
 
 // Look up a texture's pixel size from the renderer's own tables.

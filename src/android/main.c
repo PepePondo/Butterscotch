@@ -717,6 +717,10 @@ JNIEXPORT jint JNICALL JNI_FN(stepAndDraw)(JNIEnv* env, MAYBE_UNUSED jclass cls,
         return ok ? BUTTERSCOTCH_DROID_CONTINUE : BUTTERSCOTCH_DROID_SHOULD_EXIT;
     }
 
+    // A finger lands and presses at once: the step that sees the press has to know where, or a game that
+    // cancels a click when the pointer moves (MINDWAVE) never takes a tap.
+    if (runner->viewportW > 0 && runner->viewportH > 0) Runner_updateMousePosition(runner, winW, winH, gNormalizedCursorX * winW, gNormalizedCursorY * winH);
+
     Runner_step(runner);
 
     // Apply the visual-only free camera. Identity (0,0,1) when the UI hasn't enabled photo mode, so this is a no-op in the common case.

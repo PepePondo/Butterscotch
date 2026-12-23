@@ -473,9 +473,12 @@ static uint32_t resolveLocalSlot(VMContext* ctx, int32_t varID) {
     // Grow this frame's localVars window to cover `slot` whether the entry is pre-existing or freshly allocated.
     // Pre-existing entries can still be past ctx->currentCallFrame->localVarsCount if a nested call to the same code extended the slot map while the outer frame was suspended (the outer frame's localVarCount is captured at call entry and doesn't follow later growth).
     if (slot >= ctx->currentCallFrame->localVarsCount) {
-        assert(ctx->localsTop < VM_LOCALS_STACK_SIZE);
-        ctx->currentCallFrame->localVarsCount += 1;
-        ctx->localsTop += 1;
+        // That nested call can have added any number of slots, not just one.
+        uint32_t missing = slot + 1 - ctx->currentCallFrame->localVarsCount;
+        requireMessage(ctx->localsTop + missing <= VM_LOCALS_STACK_SIZE, "Out of room for local variables");
+        repeat(missing, m) ctx->currentCallFrame->localVars[ctx->currentCallFrame->localVarsCount + m] = RValue_makeUndefined();
+        ctx->currentCallFrame->localVarsCount += missing;
+        ctx->localsTop += missing;
     }
     return slot;
 }
@@ -2034,7 +2037,6 @@ static void handleCall(VMContext* ctx, OpWord opword, const uint8_t* extraData) 
             char* returnValueAsString = RValue_toStringFancy(result, ctx->runner->dataWin);
             logInfo("VM: [%s] Built-in function \"%s(%s)\" returned %s\n", VM_getCurrentCallFrameCodeName(ctx), funcName, functionArgumentList, returnValueAsString);
             free(returnValueAsString);
-            free(functionArgumentList);
         }
 #endif
     }
@@ -2059,7 +2061,6 @@ static void handleCall(VMContext* ctx, OpWord opword, const uint8_t* extraData) 
             char* returnValueAsString = RValue_toStringFancy(result, ctx->runner->dataWin);
             logInfo("VM: [%s] Script function \"%s(%s)\" returned %s\n", VM_getCurrentCallFrameCodeName(ctx), funcName, functionArgumentList, returnValueAsString);
             free(returnValueAsString);
-            free(functionArgumentList);
         }
 #endif
     } 

@@ -415,6 +415,7 @@ static void initializeNodeInstances(RuntimeSequence* seq, SequenceNode* nodes, u
                             return;
                         }
                         inst->sequenceControlled = true;
+                        inst->sequenceElementId = seq->root->elementId;
                         inst->visible = false;
                     }
                 } else if (state->nested != nullptr) {

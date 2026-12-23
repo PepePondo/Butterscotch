@@ -209,7 +209,7 @@ void Instance_computeComponentsFromSpeed(Instance* inst) {
     }
 }
 
-char* Instance_toStringFancy(Instance* inst, DataWin* dataWin) {
+static char* printStruct(Instance* inst, DataWin* dataWin) {
     const IntRValueHashMap* map = &inst->selfVars;
     if (map->capacity == 0) return safeStrdup("{}");
     const IntRValueEntry* entries = map->entries;
@@ -274,4 +274,18 @@ char* Instance_toStringFancy(Instance* inst, DataWin* dataWin) {
     }
     pos += snprintf(buf + pos, bufSize - pos, " }");
     return buf;
+}
+
+// Structs can hold themselves or each other, so stop at one that's already being printed and at some depth.
+#define MAX_PRINT_DEPTH 4
+char* Instance_toStringFancy(Instance* inst, DataWin* dataWin) {
+    static Instance* printing[MAX_PRINT_DEPTH];
+    static int32_t depth = 0;
+    bool stop = depth == MAX_PRINT_DEPTH;
+    repeat(depth, i) stop = stop || printing[i] == inst;
+    if (stop) return safeStrdup("{ ... }");
+    printing[depth++] = inst;
+    char* text = printStruct(inst, dataWin);
+    depth--;
+    return text;
 }
