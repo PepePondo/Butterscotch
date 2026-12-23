@@ -2129,7 +2129,8 @@ static void handleCallV(VMContext* ctx, OpWord opword) {
     int32_t targetInstance = (boundInstance > 0) ? boundInstance : RValue_toInt32(instance);
     Instance* savedSelf = ctx->currentCallFrame->self;
     if (targetInstance != INSTANCE_SELF && targetInstance != 0) {
-        Instance* target = VM_findInstanceByTarget(ctx, targetInstance);
+        // "global.f()": a function without an instance of its own runs on the global scope.
+        Instance* target = targetInstance == INSTANCE_GLOBAL ? ctx->globalScopeInstance : VM_findInstanceByTarget(ctx, targetInstance);
         if (target != nullptr) ctx->currentCallFrame->self = target;
     }
 

@@ -17978,11 +17978,17 @@ static RValue builtin_CopyStatic(VMContext* ctx, RValue* args, int32_t argCount)
 }
 
 // @@GetInstance@@(target) - takes an object index and returns the first active instance's ID.
+// "global.f()", "other.f()" and calls on an instance pass that target through here too.
 static RValue builtin_GetInstance(VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("GetInstance", 1, RValue_makeInt32(INSTANCE_NOONE));
 
     Runner* runner = ctx->runner;
     int32_t target = RValue_toInt32(args[0]);
+
+    if (target == INSTANCE_GLOBAL) return RValue_makeInt32(INSTANCE_GLOBAL);
+    if (target == INSTANCE_SELF && ctx->currentCallFrame->self != nullptr) return builtin_This(ctx, nullptr, 0);
+    if (target == INSTANCE_OTHER) return builtin_Other(ctx, nullptr, 0);
+    if (args[0].type == RVALUE_STRUCT || (target >= INSTANCE_ID_BASE && VM_findInstanceByTarget(ctx, target) != nullptr)) return RValue_makeIndependent(args[0]);
 
     if (target >= 0 && (uint32_t) target < ctx->dataWin->objt.count) {
         Instance** bucket = runner->instancesByObject[target];
