@@ -25016,7 +25016,7 @@ static RValue builtin_asset_get_tags(VMContext* ctx, RValue* args, int32_t argCo
     return out;
 }
 
-// Assets need every tag when several are asked for.
+// With several tags, an asset needs only one of them (as in GameMaker's own HTML5 runner).
 static RValue builtin_tag_get_assets(VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("tag_get_assets", 1, RValue_makeArray(GMLArray_create(ctx->dataWin, 0)));
     AssetTags* all = &ctx->dataWin->assetTags;
@@ -25024,7 +25024,7 @@ static RValue builtin_tag_get_assets(VMContext* ctx, RValue* args, int32_t argCo
     int32_t count = 0;
     repeat(all->count, i) {
         const char* name = taggedAssetName(ctx->dataWin, &all->assets[i]);
-        if (name == nullptr || !assetMatchesTags(ctx, &all->assets[i], args[0], false)) continue;
+        if (name == nullptr || !assetMatchesTags(ctx, &all->assets[i], args[0], true)) continue;
         GMLArray_setOnArrayRef(&out, count++, RValue_makeString(name));
     }
     return out;
@@ -25037,7 +25037,7 @@ static RValue builtin_tag_get_asset_ids(VMContext* ctx, RValue* args, int32_t ar
     RValue out = RValue_makeArray(GMLArray_create(ctx->dataWin, 0));
     int32_t count = 0;
     repeat(all->count, i) {
-        if (all->assets[i].type != type || !assetMatchesTags(ctx, &all->assets[i], args[0], false)) continue;
+        if (all->assets[i].type != type || !assetMatchesTags(ctx, &all->assets[i], args[0], true)) continue;
         GMLArray_setOnArrayRef(&out, count++, RValue_makeInt32(all->assets[i].index));
     }
     return out;
@@ -25399,6 +25399,7 @@ static RValue builtin_audio_effect_create(VMContext* ctx, RValue* args, int32_t 
 static RValue builtin_audio_bus_create(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
     Instance* bus = Runner_createStruct(ctx->runner);
     RValue effects = RValue_makeArray(GMLArray_create(ctx->dataWin, 8));
+    repeat(8, i) GMLArray_setOnArrayRef(&effects, (int32_t) i, RValue_makeUndefined());
     VM_structSet(ctx, bus, "effects", effects, -1);
     RValue_free(&effects);
     VM_structSet(ctx, bus, "gain", RValue_makeReal(1.0), -1);
