@@ -279,6 +279,7 @@ static const BuiltinVarEntry BUILTIN_VAR_TABLE[] = {
     { "argument9", BUILTIN_VAR_ARGUMENT9 },
     { "argument_count", BUILTIN_VAR_ARGUMENT_COUNT },
     { "async_load", BUILTIN_VAR_ASYNC_LOAD },
+    { "audio_bus_main", BUILTIN_VAR_AUDIO_BUS_MAIN },
     { "background_alpha", BUILTIN_VAR_BACKGROUND_ALPHA },
     { "background_color", BUILTIN_VAR_BACKGROUND_COLOR },
     { "background_colour", BUILTIN_VAR_BACKGROUND_COLOUR },
@@ -618,6 +619,8 @@ bool VMBuiltins_isInstanceScopedBuiltinVar(int16_t builtinVarId) {
     }
 }
 
+static RValue builtin_audio_bus_create(VMContext* ctx, RValue* args, int32_t argCount);
+
 RValue VMBuiltins_getVariable(VMContext* ctx, Instance* inst, int16_t builtinVarId, const char* name, int32_t arrayIndex) {
     Runner* runner = ctx->runner;
     requireNotNull(runner);
@@ -856,6 +859,8 @@ RValue VMBuiltins_getVariable(VMContext* ctx, Instance* inst, int16_t builtinVar
         case BUILTIN_VAR_MASK_INDEX:
             if (inst == nullptr) break;
             return RValue_makeReal((GMLReal) inst->maskIndex);
+        case BUILTIN_VAR_AUDIO_BUS_MAIN:
+            return builtin_audio_bus_create(ctx, nullptr, 0);
         case BUILTIN_VAR_IN_SEQUENCE:
             return RValue_makeBool(inst != nullptr && inst->sequenceControlled);
         case BUILTIN_VAR_SEQUENCE_INSTANCE: {
@@ -3889,7 +3894,7 @@ static RValue builtin_room_get_info(VMContext* ctx, RValue* args, int32_t argCou
                         for (int32_t j = 0; ic > j; j++) {
                             Instance* es = Runner_createStruct(ctx->runner);
                             VM_structSetAndFreeVal(ctx, es, "type", RValue_makeInt32((int32_t) lay->type), -1);
-                            VM_structSetAndFreeVal(ctx, es, "inst_id", RValue_makeInt32((int32_t) id->instanceIds[j]), -1);
+                            VM_structSetAndFreeVal(ctx, es, "inst_id", RValue_makeInstanceId((int32_t) id->instanceIds[j]), -1);
                             *GMLArray_slot(elements, j) = RValue_makeStructAndIncRef(es);
                         }
                         break;
@@ -10083,7 +10088,7 @@ static RValue builtin_instance_find(VMContext* ctx, RValue* args, int32_t argCou
         count++;
     }
     Runner_popInstanceSnapshot(runner, snapBase);
-    return RValue_makeReal((GMLReal) resultId);
+    return RValue_makeInstanceId(resultId);
 }
 
 static RValue builtin_instance_nearest(VMContext* ctx, RValue* args, int32_t argCount) {
@@ -10110,7 +10115,7 @@ static RValue builtin_instance_nearest(VMContext* ctx, RValue* args, int32_t arg
         }
     }
     Runner_popInstanceSnapshot(runner, snapBase);
-    return RValue_makeReal((GMLReal) resultId);
+    return RValue_makeInstanceId(resultId);
 }
 
 static RValue builtin_instance_exists(VMContext* ctx, RValue* args, int32_t argCount) {
@@ -13732,6 +13737,23 @@ static RValue builtin_sprite_delete(VMContext* ctx, RValue* args, MAYBE_UNUSED i
 }
 
 // Font/text measurement
+static float widestLineWidth(Font* font, const char* text) {
+    int32_t textLen = (int32_t) strlen(text);
+    float maxWidth = 0;
+    int32_t lineStart = 0;
+    while (textLen >= lineStart) {
+        int32_t lineEnd = lineStart;
+        while (textLen > lineEnd && !TextUtils_isNewlineChar(text[lineEnd])) {
+            lineEnd++;
+        }
+        float lineWidth = TextUtils_measureLineWidth(font, text + lineStart, lineEnd - lineStart);
+        if (lineWidth > maxWidth) maxWidth = lineWidth;
+        if (textLen <= lineEnd) break;
+        lineStart = TextUtils_skipNewline(text, lineEnd, textLen);
+    }
+    return maxWidth;
+}
+
 static RValue builtin_string_width(VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("string_width", 1, RValue_makeReal(0.0));
     Runner* runner = ctx->runner;
@@ -13743,28 +13765,7 @@ static RValue builtin_string_width(VMContext* ctx, RValue* args, int32_t argCoun
     char* str = RValue_toString(args[0], ctx->runner->dataWin);
 
     PreprocessedText processed = TextUtils_preprocessGmlTextIfNeeded(runner, str);
-    int32_t textLen = (int32_t) strlen(processed.text);
-
-    // Find the widest line
-    float maxWidth = 0;
-    int32_t lineStart = 0;
-    while (textLen >= lineStart) {
-        int32_t lineEnd = lineStart;
-        while (textLen > lineEnd && !TextUtils_isNewlineChar(processed.text[lineEnd])) {
-            lineEnd++;
-        }
-        int32_t lineLen = lineEnd - lineStart;
-
-        float lineWidth = TextUtils_measureLineWidth(font, processed.text + lineStart, lineLen);
-        if (lineWidth > maxWidth) maxWidth = lineWidth;
-
-        if (textLen > lineEnd) {
-            lineStart = TextUtils_skipNewline(processed.text, lineEnd, textLen);
-        } else {
-            break;
-        }
-    }
-
+    float maxWidth = widestLineWidth(font, processed.text);
     PreprocessedText_free(processed);
     free(str);
     return RValue_makeReal((GMLReal) (maxWidth * font->scaleX));
@@ -13790,7 +13791,24 @@ static RValue builtin_string_height(VMContext* ctx, RValue* args, int32_t argCou
     return RValue_makeReal((GMLReal) ((float) lineCount * TextUtils_lineStride(font) * font->scaleY));
 }
 
-STUB_RETURN_ZERO(string_width_ext)
+// string_width_ext(string, separation, wrap width)
+static RValue builtin_string_width_ext(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("string_width_ext", 3, RValue_makeReal(0.0));
+    Runner* runner = ctx->runner;
+    Renderer* renderer = runner->renderer;
+    int32_t fontIndex = renderer->drawFont;
+    if (0 > fontIndex || renderer->dataWin->font.count <= (uint32_t) fontIndex) return RValue_makeReal(0.0);
+
+    Font* font = &renderer->dataWin->font.fonts[fontIndex];
+    char* str = RValue_toString(args[0], ctx->runner->dataWin);
+    PreprocessedText processed = TextUtils_preprocessGmlTextIfNeeded(runner, str);
+    PreprocessedText wrapped = TextUtils_wrapText(font, processed.text, RValue_toInt32(args[2]));
+    float maxWidth = widestLineWidth(font, wrapped.text);
+    PreprocessedText_free(wrapped);
+    PreprocessedText_free(processed);
+    free(str);
+    return RValue_makeReal((GMLReal) (maxWidth * font->scaleX));
+}
 
 static RValue builtin_string_height_ext(VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("string_height_ext", 3, RValue_makeReal(0.0));
@@ -14258,7 +14276,7 @@ static RValue builtin_collision_line(VMContext* ctx, RValue* args, int32_t argCo
     }
     Runner_popInstanceSnapshot(runner, snapBase);
 
-    return RValue_makeReal((GMLReal) resultId);
+    return RValue_makeInstanceId(resultId);
 }
 
 // rectangle_in_rectangle(px1, py1, px2, py2, x1, y1, x2, y2)
@@ -14405,7 +14423,7 @@ static RValue builtin_collision_rectangle(VMContext* ctx, RValue* args, int32_t 
         break;
     }
 
-    return RValue_makeReal((GMLReal) resultId);
+    return RValue_makeInstanceId(resultId);
 }
 
 // collision_circle(x, y, radius, obj, prec, notme)
@@ -14501,7 +14519,7 @@ static RValue builtin_collision_circle(VMContext* ctx, RValue* args, int32_t arg
         }
     }
 
-    return RValue_makeReal((GMLReal) resultId);
+    return RValue_makeInstanceId(resultId);
 }
 
 // collision_ellipse(x1, y1, x2, y2, obj, prec, notme)
@@ -14597,7 +14615,7 @@ static RValue builtin_collision_ellipse(VMContext* ctx, RValue* args, int32_t ar
         }
     }
 
-    return RValue_makeReal((GMLReal) resultId);
+    return RValue_makeInstanceId(resultId);
 }
 
 static RValue builtin_collision_line_list(VMContext* ctx, RValue* args, int32_t argCount) {
@@ -15008,7 +15026,7 @@ static RValue builtin_collision_point(VMContext* ctx, RValue* args, int32_t argC
     }
     Runner_popInstanceSnapshot(runner, snapBase);
 
-    return RValue_makeReal((GMLReal) resultId);
+    return RValue_makeInstanceId(resultId);
 }
 
 // instance_place(x, y, obj) - returns colliding instance id at (x, y), or noone
@@ -15065,7 +15083,7 @@ static RValue builtin_instance_place(VMContext* ctx, RValue* args, int32_t argCo
 
     caller->x = savedX;
     caller->y = savedY;
-    return RValue_makeReal((GMLReal) resultId);
+    return RValue_makeInstanceId(resultId);
 }
 
 // instance_place_list(x, y, obj, list, ordered) -> count of colliding instances, appended to ds_list
@@ -15162,7 +15180,38 @@ static RValue builtin_instance_position(VMContext* ctx, RValue* args, int32_t ar
     }
     Runner_popInstanceSnapshot(runner, snapBase);
 
-    return RValue_makeReal((GMLReal) resultId);
+    return RValue_makeInstanceId(resultId);
+}
+
+// instance_position_list(x, y, obj, list, ordered) -> count of instances at the point, appended to ds_list
+static RValue builtin_instance_position_list(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("instance_position_list", 4, RValue_makeReal(0.0));
+
+    Runner* runner = ctx->runner;
+    GMLReal px = RValue_toReal(args[0]);
+    GMLReal py = RValue_toReal(args[1]);
+    int32_t targetObjIndex = VM_resolveInstanceTarget(ctx, RValue_toInt32(args[2]));
+    DsList* list = dsListGet(runner, RValue_toInt32(args[3]));
+    // arg 4 (ordered) is ignored, as in instance_place_list
+    if (list == nullptr || targetObjIndex == INSTANCE_NOONE) return RValue_makeReal(0.0);
+
+    if (runner->collisionCompatibilityMode) {
+        px = compatRoundCoord(px); py = compatRoundCoord(py);
+    }
+
+    int32_t count = 0;
+    int32_t snapBase = Runner_pushInstancesForTarget(runner, targetObjIndex);
+    int32_t snapEnd  = (int32_t) arrlen(runner->instanceSnapshots);
+    for (int32_t i = snapBase; snapEnd > i; i++) {
+        Instance* inst = runner->instanceSnapshots[i];
+        if (!inst->active || !Collision_pointInsideInstanceBox(runner, inst, px, py)) continue;
+        Sprite* spr = Collision_getSprite(ctx->dataWin, inst);
+        if (Collision_hasFrameMasks(spr) && !Collision_pointInInstance(spr, inst, px, py)) continue;
+        arrput(list->items, RValue_makeInstanceId((int32_t) inst->instanceId));
+        count++;
+    }
+    Runner_popInstanceSnapshot(runner, snapBase);
+    return RValue_makeReal((GMLReal) count);
 }
 
 // position_meeting(x, y, obj) - returns true if point (x, y) is inside any instance of obj.
@@ -17904,7 +17953,7 @@ static RValue builtin_NewGMLArray(VMContext* ctx, RValue* args, int32_t argCount
 // Allocates a fresh GMLArray populated with the argument values.
 static RValue builtin_array_create(VMContext* ctx, RValue* args, int32_t argCount) {
     RValue arr = RValue_makeArray(GMLArray_create(ctx->dataWin, 0));
-    RValue fill = (argCount > 1) ? args[1] : RValue_makeUndefined();
+    RValue fill = (argCount > 1) ? args[1] : RValue_makeReal(0.0); // entries are 0 unless a value is given
     repeat(RValue_toReal(args[0]), i) {
         GMLArray_setOnArrayRef(&arr, i, fill);
     }
@@ -18026,7 +18075,7 @@ static RValue builtin_GetInstance(VMContext* ctx, RValue* args, int32_t argCount
         Instance** bucket = runner->instancesByObject[target];
         int32_t bucketCount = (int32_t) arrlen(bucket);
         for (int32_t i = 0; bucketCount > i; i++) {
-            if (bucket[i]->active) return RValue_makeInt32((int32_t) bucket[i]->instanceId);
+            if (bucket[i]->active) return RValue_makeInstanceId((int32_t) bucket[i]->instanceId);
         }
     }
     return RValue_makeInt32(INSTANCE_NOONE);
@@ -19009,6 +19058,52 @@ static RValue builtin_mp_grid_add_rectangle(VMContext* ctx, RValue* args, int32_
             g->cells[cx * g->vcells + cy] = 1;
         }
     }
+    return RValue_makeUndefined();
+}
+
+// mp_grid_add_instances(id, obj, prec): blocks every cell that an instance touches
+static RValue builtin_mp_grid_add_instances(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("mp_grid_add_instances", 3, RValue_makeUndefined());
+    Runner* runner = ctx->runner;
+    MpGrid* g = mpGridGet(runner, RValue_toInt32(args[0]));
+    int32_t target = VM_resolveInstanceTarget(ctx, RValue_toInt32(args[1]));
+    bool precise = RValue_toBool(args[2]);
+    if (g == nullptr || target == INSTANCE_NOONE || g->cellWidth <= 0 || g->cellHeight <= 0) return RValue_makeUndefined();
+
+    int32_t snapBase = Runner_pushInstancesForTarget(runner, target);
+    int32_t snapEnd  = (int32_t) arrlen(runner->instanceSnapshots);
+    for (int32_t i = snapBase; snapEnd > i; i++) {
+        Instance* inst = runner->instanceSnapshots[i];
+        if (!inst->active) continue;
+        InstanceBBox box = Collision_computeBBox(runner, inst);
+        if (!box.valid) continue;
+        Sprite* spr = Collision_getSprite(ctx->dataWin, inst);
+        bool byMask = precise && Collision_hasFrameMasks(spr);
+        // The right and bottom edges are where the next cell begins, so an instance that fills a cell blocks only that one.
+        int32_t cx1 = (int32_t) GMLReal_floor((box.left - g->left) / g->cellWidth);
+        int32_t cy1 = (int32_t) GMLReal_floor((box.top - g->top) / g->cellHeight);
+        int32_t cx2 = (int32_t) GMLReal_ceil((box.right - g->left) / g->cellWidth) - 1;
+        int32_t cy2 = (int32_t) GMLReal_ceil((box.bottom - g->top) / g->cellHeight) - 1;
+        if (cx1 < 0) cx1 = 0;
+        if (cy1 < 0) cy1 = 0;
+        if (cx2 >= g->hcells) cx2 = g->hcells - 1;
+        if (cy2 >= g->vcells) cy2 = g->vcells - 1;
+        for (int32_t cx = cx1; cx2 >= cx; cx++) {
+            for (int32_t cy = cy1; cy2 >= cy; cy++) {
+                GMLReal x1 = g->left + cx * g->cellWidth;
+                GMLReal y1 = g->top + cy * g->cellHeight;
+                if (!Collision_rectOverlapsInstance(runner, inst, x1, y1, x1 + g->cellWidth, y1 + g->cellHeight)) continue;
+                bool touches = !byMask;
+                for (GMLReal py = y1 + 0.5; !touches && y1 + g->cellHeight > py; py += 1.0) {
+                    for (GMLReal px = x1 + 0.5; !touches && x1 + g->cellWidth > px; px += 1.0) {
+                        touches = Collision_pointInInstance(spr, inst, px, py);
+                    }
+                }
+                if (touches) g->cells[cx * g->vcells + cy] = 1;
+            }
+        }
+    }
+    Runner_popInstanceSnapshot(runner, snapBase);
     return RValue_makeUndefined();
 }
 
@@ -24571,7 +24666,7 @@ static RValue builtin_physics_raycast(VMContext* ctx, RValue* args, int32_t coun
         VM_structSetAndFreeVal(ctx, hit, "fraction", RValue_makeReal(result[0]), -1);
         VM_structSetAndFreeVal(ctx, hit, "hitpointX", RValue_makeReal(x1 + result[0] * (x2 - x1)), -1);
         VM_structSetAndFreeVal(ctx, hit, "hitpointY", RValue_makeReal(y1 + result[0] * (y2 - y1)), -1);
-        VM_structSetAndFreeVal(ctx, hit, "instance", RValue_makeReal(inst->instanceId), -1);
+        VM_structSetAndFreeVal(ctx, hit, "instance", RValue_makeInstanceId((int32_t) inst->instanceId), -1);
         int32_t index = all ? GMLArray_length1D(hits) : 0;
         GMLArray_growTo(hits, index + 1);
         RValue* slot = GMLArray_slot(hits, index);
@@ -24845,6 +24940,109 @@ static RValue builtin_porthub_steam_id(MAYBE_UNUSED VMContext* ctx, MAYBE_UNUSED
     return RValue_makeInt64((int64_t) strtoll(id, nullptr, 10));
 }
 
+static const char* taggedAssetName(DataWin* dw, TaggedAsset* asset) {
+    uint32_t i = (uint32_t) asset->index;
+    switch (asset->type) {
+        case ASSET_TYPE_OBJECT: return i < dw->objt.count ? dw->objt.objects[i].name : nullptr;
+        case ASSET_TYPE_SPRITE: return i < dw->sprt.count ? dw->sprt.sprites[i].name : nullptr;
+        case ASSET_TYPE_SOUND: return i < dw->sond.count ? dw->sond.sounds[i].name : nullptr;
+        case ASSET_TYPE_ROOM: return i < dw->room.count ? dw->room.rooms[i].name : nullptr;
+        case ASSET_TYPE_PATH: return i < dw->path.count ? dw->path.paths[i].name : nullptr;
+        case ASSET_TYPE_SCRIPT: return i < dw->scpt.count ? dw->scpt.scripts[i].name : nullptr;
+        case ASSET_TYPE_FONT: return i < dw->font.count ? dw->font.fonts[i].name : nullptr;
+        case ASSET_TYPE_TIMELINE: return i < dw->tmln.count ? dw->tmln.timelines[i].name : nullptr;
+        default: return nullptr;
+    }
+}
+
+static bool assetHasTag(VMContext* ctx, TaggedAsset* asset, RValue tag) {
+    char* name = RValue_toString(tag, ctx->dataWin);
+    bool found = false;
+    repeat(asset->tagCount, t) {
+        if (asset->tags[t] != nullptr && strcmp(asset->tags[t], name) == 0) { found = true; break; }
+    }
+    free(name);
+    return found;
+}
+
+// "tags" is one tag or an array of them.
+static bool assetMatchesTags(VMContext* ctx, TaggedAsset* asset, RValue tags, bool any) {
+    if (tags.type != RVALUE_ARRAY || tags.array == nullptr) return assetHasTag(ctx, asset, tags);
+    int32_t count = GMLArray_length1D(tags.array);
+    repeat(count, i) {
+        if (assetHasTag(ctx, asset, *GMLArray_slot(tags.array, i)) == any) return any;
+    }
+    return !any && count > 0;
+}
+
+// The asset is given by name, or by index together with its type.
+static TaggedAsset* findTaggedAsset(VMContext* ctx, RValue asset, const RValue* type) {
+    AssetTags* all = &ctx->dataWin->assetTags;
+    if (asset.type == RVALUE_STRING) {
+        repeat(all->count, i) {
+            const char* name = taggedAssetName(ctx->dataWin, &all->assets[i]);
+            if (name != nullptr && asset.string != nullptr && strcmp(name, asset.string) == 0) return &all->assets[i];
+        }
+        return nullptr;
+    }
+    int32_t index = RValue_toInt32(asset);
+    int32_t wanted = type != nullptr ? RValue_toInt32(*type) : asset.type == RVALUE_ASSETREF ? asset.assetRefType : -1;
+    repeat(all->count, i) {
+        if (all->assets[i].index == index && all->assets[i].type == wanted) return &all->assets[i];
+    }
+    return nullptr;
+}
+
+static RValue builtin_asset_has_tags(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("asset_has_tags", 2, RValue_makeBool(false));
+    TaggedAsset* asset = findTaggedAsset(ctx, args[0], argCount > 2 ? &args[2] : nullptr);
+    return RValue_makeBool(asset != nullptr && assetMatchesTags(ctx, asset, args[1], false));
+}
+
+static RValue builtin_asset_has_any_tag(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("asset_has_any_tag", 2, RValue_makeBool(false));
+    TaggedAsset* asset = findTaggedAsset(ctx, args[0], argCount > 2 ? &args[2] : nullptr);
+    return RValue_makeBool(asset != nullptr && assetMatchesTags(ctx, asset, args[1], true));
+}
+
+static RValue builtin_asset_get_tags(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("asset_get_tags", 1, RValue_makeArray(GMLArray_create(ctx->dataWin, 0)));
+    TaggedAsset* asset = findTaggedAsset(ctx, args[0], argCount > 1 ? &args[1] : nullptr);
+    RValue out = RValue_makeArray(GMLArray_create(ctx->dataWin, 0));
+    if (asset == nullptr) return out;
+    repeat(asset->tagCount, t) {
+        GMLArray_setOnArrayRef(&out, (int32_t) t, RValue_makeString(asset->tags[t] != nullptr ? asset->tags[t] : ""));
+    }
+    return out;
+}
+
+// Assets need every tag when several are asked for.
+static RValue builtin_tag_get_assets(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("tag_get_assets", 1, RValue_makeArray(GMLArray_create(ctx->dataWin, 0)));
+    AssetTags* all = &ctx->dataWin->assetTags;
+    RValue out = RValue_makeArray(GMLArray_create(ctx->dataWin, 0));
+    int32_t count = 0;
+    repeat(all->count, i) {
+        const char* name = taggedAssetName(ctx->dataWin, &all->assets[i]);
+        if (name == nullptr || !assetMatchesTags(ctx, &all->assets[i], args[0], false)) continue;
+        GMLArray_setOnArrayRef(&out, count++, RValue_makeString(name));
+    }
+    return out;
+}
+
+static RValue builtin_tag_get_asset_ids(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("tag_get_asset_ids", 2, RValue_makeArray(GMLArray_create(ctx->dataWin, 0)));
+    AssetTags* all = &ctx->dataWin->assetTags;
+    int32_t type = RValue_toInt32(args[1]);
+    RValue out = RValue_makeArray(GMLArray_create(ctx->dataWin, 0));
+    int32_t count = 0;
+    repeat(all->count, i) {
+        if (all->assets[i].type != type || !assetMatchesTags(ctx, &all->assets[i], args[0], false)) continue;
+        GMLArray_setOnArrayRef(&out, count++, RValue_makeInt32(all->assets[i].index));
+    }
+    return out;
+}
+
 static void PortHub_registerExtra(VMContext* ctx) {
     VM_registerBuiltin(ctx, "steam_get_user_steam_id", builtin_porthub_steam_id);
     VM_registerBuiltin(ctx, "FS_set_gm_save_area", builtin_porthub_noop);
@@ -24862,13 +25060,13 @@ static void PortHub_registerExtra(VMContext* ctx) {
     VM_registerBuiltin(ctx, "audio_sound_loop", builtin_porthub_noop);
     VM_registerBuiltin(ctx, "audio_sound_get_loop", builtin_porthub_zero);
     VM_registerBuiltin(ctx, "url_open", builtin_porthub_noop);
-    VM_registerBuiltin(ctx, "asset_has_tags", builtin_porthub_zero);
-    VM_registerBuiltin(ctx, "asset_has_any_tag", builtin_porthub_zero);
-    VM_registerBuiltin(ctx, "asset_get_tags", builtin_porthub_empty_array);
-    VM_registerBuiltin(ctx, "tag_get_assets", builtin_porthub_empty_array);
-    VM_registerBuiltin(ctx, "tag_get_asset_ids", builtin_porthub_empty_array);
-    VM_registerBuiltin(ctx, "mp_grid_add_instances", builtin_porthub_noop);
-    VM_registerBuiltin(ctx, "instance_position_list", builtin_porthub_zero);
+    VM_registerBuiltin(ctx, "asset_has_tags", builtin_asset_has_tags);
+    VM_registerBuiltin(ctx, "asset_has_any_tag", builtin_asset_has_any_tag);
+    VM_registerBuiltin(ctx, "asset_get_tags", builtin_asset_get_tags);
+    VM_registerBuiltin(ctx, "tag_get_assets", builtin_tag_get_assets);
+    VM_registerBuiltin(ctx, "tag_get_asset_ids", builtin_tag_get_asset_ids);
+    VM_registerBuiltin(ctx, "mp_grid_add_instances", builtin_mp_grid_add_instances);
+    VM_registerBuiltin(ctx, "instance_position_list", builtin_instance_position_list);
     VM_registerBuiltin(ctx, "application_get_position", builtin_application_get_position);
     VM_registerBuiltin(ctx, "string_last_pos", builtin_string_last_pos);
     VM_registerBuiltin(ctx, "event_perform_object", builtin_event_perform_object);
@@ -25058,7 +25256,7 @@ static RValue builtin_string_pos_ext(VMContext* ctx, RValue* args, int32_t argCo
     REQUIRE_ARGC_AT_LEAST("string_pos_ext", 3, RValue_makeReal(0.0));
     char* needle = RValue_toString(args[0], ctx->dataWin);
     char* haystack = RValue_toString(args[1], ctx->dataWin);
-    int32_t skip = RValue_toInt32(args[2]);
+    int32_t skip = RValue_toInt32(args[2]) - 1; // the search includes the letter at the start position
     char* from = haystack;
     while (skip-- > 0 && *from != '\0') {
         from++;
@@ -25190,6 +25388,27 @@ STUB_RETURN_UNDEFINED(audio_listener_orientation)
 STUB_RETURN_UNDEFINED(display_mouse_lock)
 STUB_RETURN_UNDEFINED(display_mouse_unlock)
 STUB_RETURN_UNDEFINED(steam_update)
+// Effects and buses exist for scripts to set up, but the sound is played without them.
+static RValue builtin_audio_effect_create(VMContext* ctx, RValue* args, int32_t argCount) {
+    Instance* effect = argCount > 1 && args[1].type == RVALUE_STRUCT ? args[1].structInst : Runner_createStruct(ctx->runner);
+    if (argCount > 0) VM_structSet(ctx, effect, "type", RValue_makeInt32(RValue_toInt32(args[0])), -1);
+    VM_structSet(ctx, effect, "bypass", RValue_makeBool(false), -1);
+    return RValue_makeStructAndIncRef(effect);
+}
+
+static RValue builtin_audio_bus_create(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
+    Instance* bus = Runner_createStruct(ctx->runner);
+    RValue effects = RValue_makeArray(GMLArray_create(ctx->dataWin, 8));
+    VM_structSet(ctx, bus, "effects", effects, -1);
+    RValue_free(&effects);
+    VM_structSet(ctx, bus, "gain", RValue_makeReal(1.0), -1);
+    VM_structSet(ctx, bus, "bypass", RValue_makeBool(false), -1);
+    return RValue_makeStructAndIncRef(bus);
+}
+STUB_RETURN_UNDEFINED(audio_emitter_bus)
+STUB_RETURN_UNDEFINED(audio_sound_loop_start)
+STUB_RETURN_UNDEFINED(audio_sound_loop_end)
+STUB_RETURN_UNDEFINED(audio_bus_clear_emitters)
 // GameMaker's own debug windows
 STUB_RETURN_UNDEFINED(show_debug_overlay)
 STUB_RETURN_FALSE(is_debug_overlay_open)
@@ -26464,6 +26683,12 @@ void VMBuiltins_registerAll(VMContext* ctx) {
     VM_registerBuiltin(ctx, "dbg_text_input", builtin_dbg_text_input);
     VM_registerBuiltin(ctx, "dbg_watch", builtin_dbg_watch);
     VM_registerBuiltin(ctx, "script_execute_ext", builtin_method_call);
+    VM_registerBuiltin(ctx, "audio_effect_create", builtin_audio_effect_create);
+    VM_registerBuiltin(ctx, "audio_bus_create", builtin_audio_bus_create);
+    VM_registerBuiltin(ctx, "audio_emitter_bus", builtin_audio_emitter_bus);
+    VM_registerBuiltin(ctx, "audio_sound_loop_start", builtin_audio_sound_loop_start);
+    VM_registerBuiltin(ctx, "audio_sound_loop_end", builtin_audio_sound_loop_end);
+    VM_registerBuiltin(ctx, "audio_bus_clear_emitters", builtin_audio_bus_clear_emitters);
     VM_registerBuiltin(ctx, "display_mouse_lock", builtin_display_mouse_lock);
     VM_registerBuiltin(ctx, "display_mouse_unlock", builtin_display_mouse_unlock);
     VM_registerBuiltin(ctx, "steam_update", builtin_steam_update);

@@ -796,6 +796,19 @@ typedef struct {
     AnimCurveChannel** allChannels;
 } Acrv;
 
+// Tags given to one asset in GameMaker's editor. Scripts use them to find assets ("every sprite tagged nebula").
+typedef struct {
+    int32_t type;   // ASSET_TYPE_*
+    int32_t index;
+    uint32_t tagCount;
+    const char** tags;
+} TaggedAsset;
+
+typedef struct {
+    uint32_t count;
+    TaggedAsset* assets;
+} AssetTags;
+
 typedef enum {
     SEQUENCE_TRACK_GROUP,
     SEQUENCE_TRACK_GRAPHIC,
@@ -1045,6 +1058,7 @@ struct DataWin {
     Tgin tgin;
     Acrv acrv;
     Seqn seqn;
+    AssetTags assetTags;
     Tpag tpag;
     Code code;
     Vari vari;

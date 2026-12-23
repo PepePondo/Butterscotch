@@ -1320,6 +1320,30 @@ static void parseSEQN(BinaryReader* reader, DataWin* dw) {
     free(pointers);
 }
 
+static void parseTAGS(BinaryReader* reader, DataWin* dw) {
+    BinaryReader_seek(reader, (BinaryReader_getPosition(reader) + 3u) & ~(size_t)3u);
+    uint32_t version = BinaryReader_readUint32(reader);
+    if (version != 1) {
+        logWarn("TAGS: unexpected version %u (expected 1)\n", version);
+        return;
+    }
+    uint32_t tagNameCount = BinaryReader_readUint32(reader);
+    BinaryReader_skip(reader, tagNameCount * 4u); // the names again, without the assets that use them
+    uint32_t* pointers = readPointerTable(reader, &dw->assetTags.count);
+    dw->assetTags.assets = (TaggedAsset*) safeCalloc(dw->assetTags.count, sizeof(TaggedAsset));
+    repeat(dw->assetTags.count, i) {
+        TaggedAsset* asset = &dw->assetTags.assets[i];
+        BinaryReader_seek(reader, pointers[i]);
+        uint32_t id = BinaryReader_readUint32(reader);
+        asset->type = (int32_t) (id >> 24);
+        asset->index = (int32_t) (id & 0xFFFFFFu);
+        asset->tagCount = BinaryReader_readUint32(reader);
+        asset->tags = (const char**) safeCalloc(asset->tagCount, sizeof(const char*));
+        repeat(asset->tagCount, t) asset->tags[t] = readStringPtr(reader, dw);
+    }
+    free(pointers);
+}
+
 static void parseACRV(BinaryReader* reader, DataWin* dw) {
     Acrv* a = &dw->acrv;
 
@@ -3278,6 +3302,7 @@ DataWin* DataWin_parse(const char* filePath, DataWinParserOptions options) {
         } else if (memcmp(chunkName, "TAGS", 4) == 0) {
             // Tags chunk (GMS 2.3+)
             DataWin_bumpVersionTo(dw, 2, 3, 0, 0);
+            parseTAGS(&reader, dw);
         } else if (memcmp(chunkName, "FEDS", 4) == 0) {
             // Filter Effects Data chunk (GMS 2.3.6+)
             DataWin_bumpVersionTo(dw, 2, 3, 6, 0);
@@ -3532,6 +3557,10 @@ void DataWin_free(DataWin* dw) {
         free(dw->acrv.curves);
     }
     free(dw->acrv.allChannels);
+
+    // TAGS
+    repeat(dw->assetTags.count, i) free((void*) dw->assetTags.assets[i].tags);
+    free(dw->assetTags.assets);
     repeat(dw->seqn.count, s) {
         Sequence* seq = &dw->seqn.sequences[s];
         repeat(seq->trackCount, t) freeSequenceTrack(&seq->tracks[t]);
