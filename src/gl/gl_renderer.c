@@ -3083,6 +3083,37 @@ static int32_t glCreateSpriteFromSurface(Renderer* renderer, int32_t surfaceID, 
     return (int32_t) spriteIndex;
 }
 
+static int32_t glCreateTexture(Renderer* renderer, int32_t w, int32_t h, const uint8_t* rgba) {
+    GLRenderer* gl = (GLRenderer*) renderer;
+    DataWin* dw = renderer->dataWin;
+    if (0 >= w || 0 >= h) return -1;
+    flushBatch(gl);
+
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexImage2D(GL_TEXTURE_2D, 0, gl->textureFormat, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    GLCommon_applyTexFilter(renderer->texFilter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    uint32_t pageId = findOrAllocTexturePageSlot(gl);
+    gl->glTextures[pageId] = texture;
+    gl->textureWidths[pageId] = w;
+    gl->textureHeights[pageId] = h;
+    gl->textureLoaded[pageId] = true;
+
+    uint32_t tpagIndex = findOrAllocTpagSlot(dw, gl->originalTpagCount);
+    TexturePageItem* tpag = &dw->tpag.items[tpagIndex];
+    tpag->sourceX = tpag->sourceY = 0;
+    tpag->targetX = tpag->targetY = 0;
+    tpag->sourceWidth = tpag->targetWidth = tpag->boundingWidth = (uint16_t) w;
+    tpag->sourceHeight = tpag->targetHeight = tpag->boundingHeight = (uint16_t) h;
+    tpag->texturePageId = (int16_t) pageId;
+    return (int32_t) tpagIndex;
+}
+
 static void glDeleteSprite(Renderer* renderer, int32_t spriteIndex) {
     GLRenderer* gl = (GLRenderer*) renderer;
     DataWin* dw = renderer->dataWin;
@@ -3580,6 +3611,7 @@ Renderer* GLRenderer_create(void) {
     glVtable.flush = glRendererFlush;
     glVtable.clearScreen = glClearScreen;
     glVtable.createSpriteFromSurface = glCreateSpriteFromSurface;
+    glVtable.createTexture = glCreateTexture;
     glVtable.deleteSprite = glDeleteSprite;
     glVtable.gpuGetBlendFactors = glGpuGetBlendFactors;
     glVtable.gpuGetBlendMode = glGpuGetBlendMode;

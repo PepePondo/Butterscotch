@@ -170,6 +170,8 @@ typedef struct {
     void (*clearScreen)(Renderer* renderer, uint32_t color, float alpha);
     int32_t (*createSpriteFromSurface)(Renderer* renderer, int32_t surfaceID, int32_t x, int32_t y, int32_t w, int32_t h, bool removeback, bool smooth, int32_t xorig, int32_t yorig);
     void (*deleteSprite)(Renderer* renderer, int32_t spriteIndex);
+    // Makes a texture of w x h RGBA pixels and returns its TPAG index, -1 if it failed. Optional: null when the renderer has none.
+    int32_t (*createTexture)(Renderer* renderer, int32_t w, int32_t h, const uint8_t* rgba);
     BlendFactors (*gpuGetBlendFactors)(Renderer* renderer);
     int32_t (*gpuGetBlendMode)(Renderer* renderer);
     void (*gpuSetBlendMode)(Renderer* renderer, int32_t mode);

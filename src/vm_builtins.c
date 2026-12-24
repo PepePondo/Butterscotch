@@ -30,6 +30,7 @@
 #include "rvalue.h"
 #include "stb_ds.h"
 #include "text_utils.h"
+#include "runtime_font.h"
 #include "collision.h"
 #include "ini.h"
 #include "audio_system.h"
@@ -20151,6 +20152,24 @@ static RValue fontAddSpriteImpl(VMContext* ctx, int32_t spriteIndex, uint16_t* c
     return RValue_makeReal((GMLReal) newFontIndex);
 }
 
+// font_add(file, size, bold, italic, first, last): a .ttf or .otf file of the game. A system font's name isn't supported.
+static RValue builtin_font_add(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("font_add", 6, RValue_makeReal(-1.0));
+    Runner* runner = ctx->runner;
+    FileSystem* fs = runner->fileSystem;
+    char* name = RValue_toString(args[0], ctx->dataWin);
+    uint8_t* data = nullptr;
+    int32_t size = 0;
+    int32_t font = -1;
+    if (fs->vtable->readFileBinary(fs, name, &data, &size)) {
+        font = RuntimeFont_add(runner->renderer, ctx->dataWin, data, size, name, (float) RValue_toReal(args[1]), RValue_toBool(args[2]), RValue_toBool(args[3]), RValue_toInt32(args[4]), RValue_toInt32(args[5]));
+        free(data);
+    }
+    if (0 > font) logWarn("[font_add] Couldn't add \"%s\"\n", name);
+    free(name);
+    return RValue_makeReal((GMLReal) font);
+}
+
 static RValue builtin_font_exists(VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("font_exists", 1, RValue_makeBool(false));
 
@@ -25077,7 +25096,7 @@ static void PortHub_registerExtra(VMContext* ctx) {
     VM_registerBuiltin(ctx, "load_csv", builtin_load_csv);
     VM_registerBuiltin(ctx, "display_reset", builtin_porthub_noop);
     VM_registerBuiltin(ctx, "font_enable_sdf", builtin_porthub_noop);
-    VM_registerBuiltin(ctx, "font_add", builtin_porthub_minus_one);
+    VM_registerBuiltin(ctx, "font_add", builtin_font_add);
     VM_registerBuiltin(ctx, "screen_save", builtin_porthub_noop);
     VM_registerBuiltin(ctx, "show_message", builtin_porthub_noop);
     VM_registerBuiltin(ctx, "window_enable_borderless_fullscreen", builtin_porthub_noop);
