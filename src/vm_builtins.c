@@ -4014,6 +4014,80 @@ static RValue builtin_room_set_persistent(VMContext* ctx, RValue* args, MAYBE_UN
     return RValue_makeUndefined();
 }
 
+// Rooms changed before they are entered (GMS1). The room keeps its changes for the rest of the run, so its payload
+// must not be dropped and read again on the next transition.
+static Room* changeableRoom(VMContext* ctx, RValue arg) {
+    int32_t roomId = RValue_toInt32(arg);
+    if (0 > roomId || (uint32_t) roomId >= ctx->dataWin->room.count || !ctx->dataWin->room.rooms[roomId].present) return nullptr;
+    Room* room = &ctx->dataWin->room.rooms[roomId];
+    DataWin_loadRoomPayload(ctx->dataWin, roomId);
+    room->eagerlyLoaded = true;
+    return room;
+}
+
+static RValue builtin_room_set_width(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("room_set_width", 2, RValue_makeUndefined());
+    Room* room = changeableRoom(ctx, args[0]);
+    int32_t width = RValue_toInt32(args[1]);
+    if (room != nullptr && width > 0) room->width = (uint32_t) width;
+    return RValue_makeUndefined();
+}
+
+static RValue builtin_room_set_height(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("room_set_height", 2, RValue_makeUndefined());
+    Room* room = changeableRoom(ctx, args[0]);
+    int32_t height = RValue_toInt32(args[1]);
+    if (room != nullptr && height > 0) room->height = (uint32_t) height;
+    return RValue_makeUndefined();
+}
+
+static RValue builtin_room_set_background_colour(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("room_set_background_colour", 3, RValue_makeUndefined());
+    Room* room = changeableRoom(ctx, args[0]);
+    if (room == nullptr) return RValue_makeUndefined();
+    room->backgroundColor = (uint32_t) RValue_toInt32(args[1]);
+    room->drawBackgroundColor = RValue_toBool(args[2]);
+    return RValue_makeUndefined();
+}
+
+static RValue builtin_room_set_view_enabled(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("room_set_view_enabled", 2, RValue_makeUndefined());
+    Room* room = changeableRoom(ctx, args[0]);
+    if (room == nullptr) return RValue_makeUndefined();
+    if (RValue_toBool(args[1])) room->flags |= 1; else room->flags &= ~1u;
+    return RValue_makeUndefined();
+}
+
+static RValue builtin_room_set_view(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("room_set_view", 16, RValue_makeUndefined());
+    Room* room = changeableRoom(ctx, args[0]);
+    int32_t index = RValue_toInt32(args[1]);
+    if (room == nullptr || room->views == nullptr || 0 > index || index >= MAX_VIEWS) return RValue_makeUndefined();
+    RoomView* view = &room->views[index];
+    view->enabled = RValue_toBool(args[2]);
+    view->viewX = RValue_toInt32(args[3]);
+    view->viewY = RValue_toInt32(args[4]);
+    view->viewWidth = RValue_toInt32(args[5]);
+    view->viewHeight = RValue_toInt32(args[6]);
+    view->portX = RValue_toInt32(args[7]);
+    view->portY = RValue_toInt32(args[8]);
+    view->portWidth = RValue_toInt32(args[9]);
+    view->portHeight = RValue_toInt32(args[10]);
+    view->borderX = (uint32_t) RValue_toInt32(args[11]);
+    view->borderY = (uint32_t) RValue_toInt32(args[12]);
+    view->speedX = RValue_toInt32(args[13]);
+    view->speedY = RValue_toInt32(args[14]);
+    view->objectId = RValue_toInt32(args[15]);
+    return RValue_makeUndefined();
+}
+
+static RValue builtin_room_instance_clear(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("room_instance_clear", 1, RValue_makeUndefined());
+    Room* room = changeableRoom(ctx, args[0]);
+    if (room != nullptr) room->gameObjectCount = 0;
+    return RValue_makeUndefined();
+}
+
 // Extensions
 
 STUB_RETURN_FALSE(extension_exists)
@@ -5469,9 +5543,12 @@ static RValue builtin_ds_list_set(VMContext* ctx, RValue* args, int32_t argCount
     int32_t pos = RValue_toInt32(args[1]);
     DsList* list = dsListGet(runner, id);
     if (list == nullptr) return RValue_makeUndefined();
-    if (pos >= 0 && pos < arrlen(list->items)) {
-        list->items[pos] = RValue_makeIndependent(args[2]);
-    }
+    if (0 > pos) return RValue_makeUndefined();
+    // Past the end, the list grows to hold the position, with zeros in between
+    while (pos >= (int32_t) arrlen(list->items)) arrput(list->items, RValue_makeReal(0.0));
+    RValue value = RValue_makeIndependent(args[2]);
+    RValue_free(&list->items[pos]);
+    list->items[pos] = value;
     return RValue_makeUndefined();
 }
 
@@ -12660,6 +12737,47 @@ static RValue builtin_draw_background_stretched(VMContext* ctx, RValue* args, MA
 
     runner->renderer->vtable->drawSprite(runner->renderer, tpagIndex, x, y, 0.0f, 0.0f, xscale, yscale, 0.0f, 0xFFFFFF, runner->renderer->drawAlpha);
     return RValue_makeUndefined();
+}
+
+static RValue builtin_draw_background_stretched_ext(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("draw_background_stretched_ext", 7, RValue_makeUndefined());
+    Runner* runner = ctx->runner;
+    if (runner->renderer == nullptr) return RValue_makeUndefined();
+    int32_t tpagIndex = Renderer_resolveBackgroundTPAGIndex(runner->dataWin, RValue_toInt32(args[0]));
+    if (0 > tpagIndex) return RValue_makeUndefined();
+    TexturePageItem* tpag = &runner->dataWin->tpag.items[tpagIndex];
+    runner->renderer->vtable->drawSprite(runner->renderer, tpagIndex, (float) RValue_toReal(args[1]), (float) RValue_toReal(args[2]), 0.0f, 0.0f,
+                                         (float) RValue_toReal(args[3]) / (float) tpag->boundingWidth, (float) RValue_toReal(args[4]) / (float) tpag->boundingHeight,
+                                         0.0f, RValue_toColour(args[5]), (float) RValue_toReal(args[6]));
+    return RValue_makeUndefined();
+}
+
+// background_create_color(w, h, col): a new background in one colour
+static RValue builtin_background_create_color(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("background_create_color", 3, RValue_makeReal(-1.0));
+    Renderer* renderer = ctx->runner->renderer;
+    int32_t w = RValue_toInt32(args[0]), h = RValue_toInt32(args[1]);
+    if (renderer == nullptr || renderer->vtable->createTexture == nullptr || 1 > w || 1 > h || w > 4096 || h > 4096) return RValue_makeReal(-1.0);
+    uint32_t colour = RValue_toColour(args[2]);
+    size_t pixels = (size_t) w * (size_t) h;
+    uint8_t* rgba = (uint8_t*) safeMalloc(pixels * 4);
+    for (size_t i = 0; pixels > i; i++) {
+        rgba[i * 4] = (uint8_t) colour;
+        rgba[i * 4 + 1] = (uint8_t) (colour >> 8);
+        rgba[i * 4 + 2] = (uint8_t) (colour >> 16);
+        rgba[i * 4 + 3] = 255;
+    }
+    int32_t tpagIndex = renderer->vtable->createTexture(renderer, w, h, rgba);
+    free(rgba);
+    if (0 > tpagIndex) return RValue_makeReal(-1.0);
+    DataWin* dw = ctx->dataWin;
+    uint32_t index = dw->bgnd.count++;
+    dw->bgnd.backgrounds = (Background*) safeRealloc(dw->bgnd.backgrounds, dw->bgnd.count * sizeof(Background));
+    Background* background = &dw->bgnd.backgrounds[index];
+    ZERO_STRUCT(*background);
+    background->present = true;
+    background->tpagIndex = tpagIndex;
+    return RValue_makeReal((GMLReal) index);
 }
 
 static RValue builtin_draw_background_part(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
@@ -20932,11 +21050,52 @@ static uint32_t particleColourLerp(uint32_t from, uint32_t to, GMLReal t) {
     return out;
 }
 
+// GameMaker's own shapes, 64 pixels wide with the middle as origin (the pixel is one pixel). Ours are drawn
+// from their description, not copied, so soft ones such as the cloud are only close.
+static int32_t particleShapeTexture(Runner* runner, int32_t shape) {
+    Renderer* renderer = runner->renderer;
+    if (0 > shape || shape >= PARTICLE_SHAPE_COUNT || renderer == nullptr || renderer->vtable->createTexture == nullptr) return -1;
+    if (runner->particleShapeTextures[shape] != 0) return runner->particleShapeTextures[shape] - 1;
+    enum { PIXEL, DISK, SQUARE, LINE, STAR, CIRCLE, RING, SPHERE, FLARE, SPARK, EXPLOSION, CLOUD, SMOKE, SNOW };
+    int32_t size = shape == PIXEL ? 1 : 64;
+    uint8_t* rgba = (uint8_t*) safeMalloc((size_t) size * (size_t) size * 4);
+    repeat(size, y) {
+        repeat(size, x) {
+            // From -1 to 1 across the shape
+            float u = ((float) x + 0.5f) * 2.0f / (float) size - 1.0f, v = ((float) y + 0.5f) * 2.0f / (float) size - 1.0f;
+            float r = sqrtf(u * u + v * v), au = fabsf(u), av = fabsf(v), a;
+            float soft = r < 1.0f ? 1.0f - r : 0.0f;
+            switch (shape) {
+                case PIXEL: a = 1.0f; break;
+                case DISK: a = (1.0f - r) * 32.0f; break;
+                case SQUARE: a = au > 0.9f || av > 0.9f ? 1.0f : 0.0f; break;
+                case LINE: a = av < 0.06f ? 1.0f : 0.0f; break;
+                case STAR: a = (0.45f + 0.5f * powf(fabsf(cosf(2.5f * (atan2f(v, u) + 1.5707963f))), 4.0f) - r) * 16.0f; break;
+                case CIRCLE: a = 1.0f - fabsf(r - 0.94f) * 24.0f; break;
+                case RING: a = 1.0f - fabsf(r - 0.8f) * 5.0f; break;
+                case SPHERE: a = r < 1.0f ? sqrtf(1.0f - r * r) : 0.0f; break;
+                case FLARE: a = soft * soft * soft; break;
+                case SPARK: a = soft * soft * soft + soft * 0.05f / (au * av * 40.0f + 0.05f); break;
+                case SNOW: a = r < 0.95f && (av < 0.07f || fabsf(1.732f * u - v) < 0.14f || fabsf(1.732f * u + v) < 0.14f) ? 1.0f : 0.0f; break;
+                default: a = soft * (0.75f + 0.25f * sinf(u * 9.0f + 1.0f) * cosf(v * 8.0f)); break;
+            }
+            uint8_t* pixel = &rgba[(y * size + x) * 4];
+            pixel[0] = pixel[1] = pixel[2] = 255;
+            pixel[3] = (uint8_t) (255.0f * (a < 0.0f ? 0.0f : a > 1.0f ? 1.0f : a));
+        }
+    }
+    int32_t tpagIndex = renderer->vtable->createTexture(renderer, size, size, rgba);
+    free(rgba);
+    runner->particleShapeTextures[shape] = tpagIndex + 1;
+    return tpagIndex;
+}
+
 // GameMaker's defaults for a fresh type: one white unit-sized particle, no motion, 100 steps.
 static void particleTypeSetDefaults(ParticleType* type) {
     ZERO_STRUCT(*type);
     type->used = true;
     type->sprite = -1;
+    type->shape = -1;
     type->sizeMin = 1.0;
     type->sizeMax = 1.0;
     type->scaleX = 1.0;
@@ -21232,7 +21391,9 @@ void Particles_drawSystem(Runner* runner, int32_t systemId) {
     repeat(count, i) {
         Particle* particle = &system->particles[i];
         ParticleType* type = particleTypeGetLive(runner, particle->typeId);
-        if (type == nullptr || 0 > type->sprite) continue;
+        if (type == nullptr) continue;
+        int32_t shapeTexture = 0 > type->sprite ? particleShapeTexture(runner, type->shape) : -1;
+        if (0 > type->sprite && 0 > shapeTexture) continue;
 
         int32_t age = particle->lifeTotal - particle->life;
         GMLReal ageFraction = (GMLReal) age / (GMLReal) particle->lifeTotal;
@@ -21244,7 +21405,7 @@ void Particles_drawSystem(Runner* runner, int32_t systemId) {
         if (0.0 >= size) continue;
 
         int32_t subimg = particle->subimgBase;
-        if (type->spriteAnimate) {
+        if (type->spriteAnimate && type->sprite >= 0) {
             if (type->spriteStretch) {
                 // One full animation cycle stretched over the particle's whole life.
                 uint32_t frames = ((uint32_t) type->sprite < runner->dataWin->sprt.count)
@@ -21277,6 +21438,15 @@ void Particles_drawSystem(Runner* runner, int32_t systemId) {
         // sprite drawn nose-first keeps pointing along its arc as gravity bends it.
         GMLReal angle = particle->angle + type->angWiggle * particleWiggleAngle(age, particle->seed);
         if (type->angRelative) angle += particle->direction;
+
+        if (shapeTexture >= 0) {
+            float middle = renderer->dataWin->tpag.items[shapeTexture].boundingWidth / 2.0f;
+            renderer->vtable->drawSprite(renderer, shapeTexture,
+                                         (float) (system->originX + particle->x), (float) (system->originY + particle->y),
+                                         middle, middle, (float) (type->scaleX * size), (float) (type->scaleY * size),
+                                         (float) angle, colour, (float) alpha);
+            continue;
+        }
 
         Renderer_drawSpriteExt(renderer, type->sprite, subimg,
                                (float) (system->originX + particle->x), (float) (system->originY + particle->y),
@@ -21527,6 +21697,15 @@ static RValue builtin_part_type_sprite(VMContext* ctx, RValue* args, MAYBE_UNUSE
     type->spriteAnimate = RValue_toBool(args[2]);
     type->spriteStretch = RValue_toBool(args[3]);
     type->spriteRandom = RValue_toBool(args[4]);
+    return RValue_makeUndefined();
+}
+
+static RValue builtin_part_type_shape(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("part_type_shape", 2, RValue_makeUndefined());
+    ParticleType* type = particleTypeGet(ctx->runner, RValue_toInt32(args[0]));
+    if (type == nullptr) return RValue_makeUndefined();
+    type->shape = RValue_toInt32(args[1]);
+    type->sprite = -1;
     return RValue_makeUndefined();
 }
 
@@ -25062,7 +25241,73 @@ static RValue builtin_tag_get_asset_ids(VMContext* ctx, RValue* args, int32_t ar
     return out;
 }
 
+static RValue builtin_ini_key_delete(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("ini_key_delete", 2, RValue_makeUndefined());
+    Runner* runner = ctx->runner;
+    if (runner->currentIni == nullptr) return RValue_makeUndefined();
+    char sectionBuf[32];
+    char keyBuf[32];
+    Ini_deleteKey(runner->currentIni, iniArgToString(args[0], sectionBuf, sizeof(sectionBuf), ctx->dataWin),
+                  iniArgToString(args[1], keyBuf, sizeof(keyBuf), ctx->dataWin));
+    runner->currentIniDirty = true;
+    return RValue_makeUndefined();
+}
+
+static RValue builtin_ini_section_delete(VMContext* ctx, RValue* args, int32_t argCount) {
+    REQUIRE_ARGC_AT_LEAST("ini_section_delete", 1, RValue_makeUndefined());
+    Runner* runner = ctx->runner;
+    if (runner->currentIni == nullptr) return RValue_makeUndefined();
+    char sectionBuf[32];
+    Ini_deleteSection(runner->currentIni, iniArgToString(args[0], sectionBuf, sizeof(sectionBuf), ctx->dataWin));
+    runner->currentIniDirty = true;
+    return RValue_makeUndefined();
+}
+
+// The cursor in window pixels, before any view is taken into account. A finger is the mouse here.
+static RValue builtin_porthub_mouse_window_x(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
+    return RValue_makeReal(ctx->runner->mouse->screenX);
+}
+
+static RValue builtin_porthub_mouse_window_y(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
+    return RValue_makeReal(ctx->runner->mouse->screenY);
+}
+
+// GMFileSystem, an extension many Studio 1 games came with, repeats GameMaker's own file functions with
+// "FS_" in front so they may leave the save folder. Ours aren't held to that folder, so they do for both.
+static void PortHub_registerFileSystemExtension(VMContext* ctx) {
+    static const char* const names[][2] = {
+        {"FS_ini_open", "ini_open"}, {"FS_ini_close", "ini_close"},
+        {"FS_ini_read_real", "ini_read_real"}, {"FS_ini_read_string", "ini_read_string"},
+        {"FS_ini_write_real", "ini_write_real"}, {"FS_ini_write_string", "ini_write_string"},
+        {"FS_ini_key_exists", "ini_key_exists"}, {"FS_ini_section_exists", "ini_section_exists"},
+        {"FS_ini_key_delete", "ini_key_delete"}, {"FS_ini_section_delete", "ini_section_delete"},
+        {"FS_file_exists", "file_exists"}, {"FS_file_delete", "file_delete"},
+        {"FS_file_rename", "file_rename"}, {"FS_file_copy", "file_copy"}, {"FS_copy_fast", "file_copy"},
+        {"FS_file_find_first", "file_find_first"}, {"FS_file_find_next", "file_find_next"},
+        {"FS_file_find_close", "file_find_close"},
+        {"FS_directory_exists", "directory_exists"}, {"FS_directory_create", "directory_create"},
+        {"FS_directory_delete", "directory_destroy"},
+        {"FS_file_text_open_read", "file_text_open_read"}, {"FS_file_text_open_write", "file_text_open_write"},
+        {"FS_file_text_close", "file_text_close"}, {"FS_file_text_eof", "file_text_eof"},
+        {"FS_file_text_read_string", "file_text_read_string"}, {"FS_file_text_read_real", "file_text_read_real"},
+        {"FS_file_text_readln", "file_text_readln"}, {"FS_file_text_write_string", "file_text_write_string"},
+        {"FS_file_text_write_real", "file_text_write_real"}, {"FS_file_text_writeln", "file_text_writeln"},
+        {"FS_file_bin_open", "file_bin_open"}, {"FS_file_bin_close", "file_bin_close"},
+        {"FS_file_bin_position", "file_bin_position"}, {"FS_file_bin_size", "file_bin_size"},
+        {"FS_file_bin_seek", "file_bin_seek"}, {"FS_file_bin_read_byte", "file_bin_read_byte"},
+        {"FS_file_bin_write_byte", "file_bin_write_byte"},
+    };
+    repeat(sizeof(names) / sizeof(names[0]), i) {
+        BuiltinFunc own = VM_findBuiltin(ctx, names[i][1]);
+        if (own != nullptr) VM_registerBuiltin(ctx, names[i][0], own);
+    }
+}
+
 static void PortHub_registerExtra(VMContext* ctx) {
+    VM_registerBuiltin(ctx, "ini_key_delete", builtin_ini_key_delete);
+    VM_registerBuiltin(ctx, "ini_section_delete", builtin_ini_section_delete);
+    VM_registerBuiltin(ctx, "device_mouse_raw_x", builtin_porthub_mouse_window_x);
+    VM_registerBuiltin(ctx, "device_mouse_raw_y", builtin_porthub_mouse_window_y);
     VM_registerBuiltin(ctx, "steam_get_user_steam_id", builtin_porthub_steam_id);
     VM_registerBuiltin(ctx, "FS_set_gm_save_area", builtin_porthub_noop);
     VM_registerBuiltin(ctx, "FS_set_working_directory", builtin_porthub_noop);
@@ -25103,8 +25348,8 @@ static void PortHub_registerExtra(VMContext* ctx) {
     VM_registerBuiltin(ctx, "window_set_showborder", builtin_porthub_noop);
     VM_registerBuiltin(ctx, "window_get_showborder", builtin_porthub_zero);
     VM_registerBuiltin(ctx, "window_mouse_set", builtin_porthub_noop);
-    VM_registerBuiltin(ctx, "window_mouse_get_x", builtin_porthub_zero);
-    VM_registerBuiltin(ctx, "window_mouse_get_y", builtin_porthub_zero);
+    VM_registerBuiltin(ctx, "window_mouse_get_x", builtin_porthub_mouse_window_x);
+    VM_registerBuiltin(ctx, "window_mouse_get_y", builtin_porthub_mouse_window_y);
 }
 
 // ===[ PortHub: functions newer games use ]===
@@ -25795,6 +26040,13 @@ void VMBuiltins_registerAll(VMContext* ctx) {
     VM_registerBuiltin(ctx, "room_next", builtin_room_next);
     VM_registerBuiltin(ctx, "room_previous", builtin_room_previous);
     VM_registerBuiltin(ctx, "room_set_persistent", builtin_room_set_persistent);
+    VM_registerBuiltin(ctx, "room_set_width", builtin_room_set_width);
+    VM_registerBuiltin(ctx, "room_set_height", builtin_room_set_height);
+    VM_registerBuiltin(ctx, "room_set_background_colour", builtin_room_set_background_colour);
+    VM_registerBuiltin(ctx, "room_set_background_color", builtin_room_set_background_colour);
+    VM_registerBuiltin(ctx, "room_set_view_enabled", builtin_room_set_view_enabled);
+    VM_registerBuiltin(ctx, "room_set_view", builtin_room_set_view);
+    VM_registerBuiltin(ctx, "room_instance_clear", builtin_room_instance_clear);
 
     // Extension
     VM_registerBuiltin(ctx, "extension_exists", builtin_extension_exists);
@@ -26362,6 +26614,9 @@ void VMBuiltins_registerAll(VMContext* ctx) {
         VM_registerBuiltin(ctx, "draw_background", builtin_draw_background);
         VM_registerBuiltin(ctx, "draw_background_ext", builtin_draw_background_ext);
         VM_registerBuiltin(ctx, "draw_background_stretched", builtin_draw_background_stretched);
+        VM_registerBuiltin(ctx, "draw_background_stretched_ext", builtin_draw_background_stretched_ext);
+        VM_registerBuiltin(ctx, "background_create_color", builtin_background_create_color);
+        VM_registerBuiltin(ctx, "background_create_colour", builtin_background_create_color);
         VM_registerBuiltin(ctx, "draw_background_part", builtin_draw_background_part);
         VM_registerBuiltin(ctx, "draw_background_part_ext", builtin_draw_background_part_ext);
         VM_registerBuiltin(ctx, "draw_background_tiled", builtin_draw_background_tiled);
@@ -26899,6 +27154,7 @@ void VMBuiltins_registerAll(VMContext* ctx) {
     VM_registerBuiltin(ctx, "part_type_clear", builtin_part_type_clear);
     VM_registerBuiltin(ctx, "part_type_exists", builtin_part_type_exists);
     VM_registerBuiltin(ctx, "part_type_sprite", builtin_part_type_sprite);
+    VM_registerBuiltin(ctx, "part_type_shape", builtin_part_type_shape);
     VM_registerBuiltin(ctx, "part_type_size", builtin_part_type_size);
     VM_registerBuiltin(ctx, "part_type_scale", builtin_part_type_scale);
     VM_registerBuiltin(ctx, "part_type_speed", builtin_part_type_speed);
@@ -27080,6 +27336,8 @@ void VMBuiltins_registerAll(VMContext* ctx) {
     VM_registerBuiltin(ctx, "texture_get_uvs", builtin_texture_get_uvs);
     VM_registerBuiltin(ctx, "texturegroup_get_status", builtin_texturegroup_get_status);
     VM_registerBuiltin(ctx, "texturegroup_get_textures", builtin_texturegroup_get_textures);
+    VM_registerBuiltin(ctx, "texture_set_repeat", builtin_gpu_set_texrepeat);
+    VM_registerBuiltin(ctx, "texture_set_repeat_ext", builtin_gpu_set_texrepeat_ext);
     VM_registerBuiltin(ctx, "texture_set_stage", builtin_texture_set_stage);
     VM_registerBuiltin(ctx, "sprite_get_info", builtin_sprite_get_info);
     VM_registerBuiltin(ctx, "video_open", builtin_video_open);
@@ -27094,4 +27352,5 @@ void VMBuiltins_registerAll(VMContext* ctx) {
     VM_registerBuiltin(ctx, "video_get_status", builtin_video_get_status);
     VM_registerBuiltin(ctx, "video_get_duration", builtin_video_get_duration);
     VM_registerBuiltin(ctx, "video_get_position", builtin_video_get_position);
+    PortHub_registerFileSystemExtension(ctx);
 }

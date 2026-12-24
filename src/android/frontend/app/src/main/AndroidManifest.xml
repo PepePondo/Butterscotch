@@ -41,10 +41,13 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
             android:theme="@style/Theme.ButterscotchAndroid" />
-        <!-- PortHub: opens a game PortHub prepared in shared storage (porthub_game_path) -->
+        <!-- PortHub: opens a game PortHub prepared in shared storage (porthub_game_path). In a task of its own, or
+             Android would only bring a running game back instead of opening another one -->
         <activity
             android:name=".PortHubLaunchActivity"
             android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity="net.perfectdreams.butterscotch.porthub.launch"
             android:theme="@style/Theme.ButterscotchAndroid" />
     </application>
 

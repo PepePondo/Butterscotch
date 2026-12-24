@@ -142,7 +142,9 @@ class GameActivity : ComponentActivity() {
             true
         )
         this.butterscotchRunner = butterscotchRunner
+        current = this
         butterscotchRunner.padMouse = intent.getBooleanExtra(EXTRA_PORTHUB_PAD_MOUSE, false)
+        butterscotchRunner.padKeys = PadKeys.parse(intent.getStringExtra(EXTRA_PORTHUB_PAD_KEYS))
 
         setContent {
             ButterscotchAndroidTheme {
@@ -572,8 +574,15 @@ class GameActivity : ComponentActivity() {
         return super.dispatchGenericMotionEvent(event)
     }
 
+    /** PortHub: stops this game now, so another can start before Android gets to destroying this activity. */
+    fun closeForAnother() {
+        butterscotchRunner?.requestExit()
+        finish()
+    }
+
     override fun onDestroy() {
         butterscotchRunner?.requestExit()
+        if (current === this) current = null
         super.onDestroy()
     }
 
@@ -592,10 +601,16 @@ class GameActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "GameActivity"
+        /** The activity whose game is running, if any. */
+        @android.annotation.SuppressLint("StaticFieldLeak")
+        var current: GameActivity? = null
+            private set
         const val EXTRA_GAME_ID = "net.perfectdreams.butterscotch.android.EXTRA_GAME_ID"
         const val EXTRA_PORTHUB_SAVES_DIR = "porthub_saves_dir"
         const val EXTRA_PORTHUB_STEAM_ID = "porthub_steam_id"
         /** PortHub: the controller drives the mouse, for games played with the mouse. */
         const val EXTRA_PORTHUB_PAD_MOUSE = "porthub_pad_mouse"
+        /** PortHub: the keys and mouse buttons the controller presses, as [PadKeys] JSON. */
+        const val EXTRA_PORTHUB_PAD_KEYS = "porthub_pad_keys"
     }
 }

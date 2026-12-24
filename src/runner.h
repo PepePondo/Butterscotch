@@ -428,11 +428,13 @@ typedef struct {
 // streaming in a room the player never leaves will grow without bound, and the consoles this runner
 // targets cannot absorb that. Spawns past the cap are dropped (warned about once per system).
 #define PARTICLE_SYSTEM_MAX_PARTICLES 8192
+#define PARTICLE_SHAPE_COUNT 14 // pt_shape_pixel to pt_shape_snow
 
 typedef struct {
     bool used;
 
-    int32_t sprite;       // sprite asset index, -1 when the type has no sprite (draws nothing)
+    int32_t sprite;       // sprite asset index, -1 when the type has no sprite
+    int32_t shape;        // built-in shape (pt_shape_*) drawn when there is no sprite, -1 when none
     bool spriteAnimate;   // advance the subimage as the particle ages
     bool spriteStretch;   // stretch one full animation cycle across the particle's whole life
     bool spriteRandom;    // start from a random subimage
@@ -841,6 +843,7 @@ struct Runner {
     // Particle systems own their emitters and live particles; types are global and can be streamed by
     // any system's emitters. Both pools reuse destroyed slots, matching the ds_* id behaviour.
     ParticleSystem* particleSystemPool; // stb_ds array of ParticleSystem
+    int32_t particleShapeTextures[PARTICLE_SHAPE_COUNT]; // TPAG index + 1 of each shape made so far, 0 when not made
     ParticleType* particleTypePool; // stb_ds array of ParticleType
     AudioEmitter* audioEmitters; // stb_ds array, index = audio emitter id
 

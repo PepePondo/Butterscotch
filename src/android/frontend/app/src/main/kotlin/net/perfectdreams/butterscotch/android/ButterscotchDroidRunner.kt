@@ -72,6 +72,7 @@ class ButterscotchDroidRunner(
     // PortHub: for mouse-only games, the controller drives the mouse (stick or d-pad move the cursor, A clicks,
     // B right-clicks). Those inputs then don't reach the game as gamepad input. Render thread only.
     var padMouse = false
+    var padKeys: PadKeys? = null
     private var padCursorX = 0.5f
     private var padCursorY = 0.5f
     private var padStickX = 0f
@@ -281,7 +282,13 @@ class ButterscotchDroidRunner(
         }
     }
 
+    // The native side holds one game for the whole app: once this one has let go of it, a late second call (an
+    // activity destroyed after the next game started) must not stop the next one.
+    private var exited = false
+
     fun requestExit() {
+        if (exited) return
+        exited = true
         Log.i(TAG, "Requesting exit!")
 
         runBlocking {
@@ -380,8 +387,8 @@ class ButterscotchDroidRunner(
             when (event) {
                 is InputEvent.Key -> if (event.isDown) ButterscotchNative.onKeyDown(event.code) else ButterscotchNative.onKeyUp(event.code)
                 is InputEvent.Char -> ButterscotchNative.onCharacter(event.codePoint)
-                is InputEvent.GamepadButton -> if (!padMouseButton(event.button, event.isDown)) ButterscotchNative.gamepadButton(event.device, event.button, event.isDown)
-                is InputEvent.GamepadAxis -> if (!padMouseAxis(event.axis, event.value)) ButterscotchNative.gamepadAxis(event.device, event.axis, event.value)
+                is InputEvent.GamepadButton -> if (padKeys?.button(event.button, event.isDown) != true && !padMouseButton(event.button, event.isDown)) ButterscotchNative.gamepadButton(event.device, event.button, event.isDown)
+                is InputEvent.GamepadAxis -> if (padKeys?.axis(event.axis, event.value, ButterscotchNative::setNormalizedCursorPosition) != true && !padMouseAxis(event.axis, event.value)) ButterscotchNative.gamepadAxis(event.device, event.axis, event.value)
                 is InputEvent.GamepadConnected -> ButterscotchNative.gamepadConnected(event.device, event.name)
                 is InputEvent.GamepadDisconnected -> ButterscotchNative.gamepadDisconnected(event.device)
                 is InputEvent.MousePosition -> {

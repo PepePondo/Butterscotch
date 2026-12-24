@@ -260,14 +260,20 @@ static char* convertFragmentShaderToES3(const char* shaderSource) {
 
 #if defined(__ANDROID__)
 // PortHub: GLSL ES 1.00 has dFdx, dFdy and fwidth only behind an extension, which has to be turned on before any code.
-// GameMaker's own runner adds it; its text shaders (__yy_sdf_shader) don't. Returns nullptr when nothing needs adding.
-static char* withDerivatives(GLenum type, const char* source) {
-    if (type != GL_FRAGMENT_SHADER || strstr(source, "#version 300") != nullptr || strstr(source, "GL_OES_standard_derivatives") != nullptr) return nullptr;
-    if (strstr(source, "dFdx") == nullptr && strstr(source, "dFdy") == nullptr && strstr(source, "fwidth") == nullptr) return nullptr;
+// GameMaker's own runner adds it; its text shaders (__yy_sdf_shader) don't. Shaders written on a PC may also start a
+// global off with a uniform's value, which needs one too. Returns nullptr when nothing needs adding.
+static char* withExtensions(GLenum type, const char* source) {
+    bool derivatives = type == GL_FRAGMENT_SHADER && strstr(source, "#version 300") == nullptr && strstr(source, "GL_OES_standard_derivatives") == nullptr
+        && (strstr(source, "dFdx") != nullptr || strstr(source, "dFdy") != nullptr || strstr(source, "fwidth") != nullptr);
+    const char* offered = (const char*) glGetString(GL_EXTENSIONS);
+    bool globals = offered != nullptr && strstr(offered, "GL_EXT_shader_non_constant_global_initializers") != nullptr;
+    if (!derivatives && !globals) return nullptr;
     const char* version = strstr(source, "#version");
     const char* lineEnd = version != nullptr ? strchr(version, '\n') : nullptr;
     size_t head = lineEnd != nullptr ? (size_t) (lineEnd + 1 - source) : 0;
-    const char* extension = "#extension GL_OES_standard_derivatives : enable\n";
+    char extension[160];
+    snprintf(extension, sizeof(extension), "%s%s", derivatives ? "#extension GL_OES_standard_derivatives : enable\n" : "",
+             globals ? "#extension GL_EXT_shader_non_constant_global_initializers : enable\n" : "");
     size_t extensionLength = strlen(extension);
     size_t length = strlen(source);
     char* out = (char *)safeMalloc(length + extensionLength + 1);
@@ -285,7 +291,7 @@ static GLuint compileShader(GLenum type, const char* source, bool* ok) {
     const char* actualSource = source;
     #endif
     #if defined(__ANDROID__)
-    char* patchedSource = withDerivatives(type, source);
+    char* patchedSource = withExtensions(type, source);
     if (patchedSource != nullptr) actualSource = patchedSource;
     #endif
     GLuint shader = glCreateShader(type);
