@@ -14158,12 +14158,21 @@ static int32_t resolveGuiHeight(Runner* runner) {
     return 240;
 }
 
+// Games normally see their own window as the display. For games that lay their picture out for the display's size,
+// PortHub's launcher passes the device's screen (PORTHUB_DISPLAY, "1920x1080").
+static bool deviceDisplaySize(int32_t* width, int32_t* height) {
+    const char* size = getenv("PORTHUB_DISPLAY");
+    return size != nullptr && sscanf(size, "%dx%d", width, height) == 2 && *width > 0 && *height > 0;
+}
+
 static RValue builtin_display_get_width(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
-    return RValue_makeReal(ctx->runner->applicationWidth);
+    int32_t width, height;
+    return RValue_makeReal(deviceDisplaySize(&width, &height) ? width : ctx->runner->applicationWidth);
 }
 
 static RValue builtin_display_get_height(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
-    return RValue_makeReal(ctx->runner->applicationHeight);
+    int32_t width, height;
+    return RValue_makeReal(deviceDisplaySize(&width, &height) ? height : ctx->runner->applicationHeight);
 }
 
 static RValue builtin_display_get_gui_width(MAYBE_UNUSED VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {

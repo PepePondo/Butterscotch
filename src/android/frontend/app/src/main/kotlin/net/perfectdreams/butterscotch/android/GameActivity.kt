@@ -115,6 +115,9 @@ class GameActivity : ComponentActivity() {
         val wadFile = gameLibrary.wadPath(entry)
         // PortHub: saves in a shared folder it names (survives reinstalls; Steam Cloud saves land there)
         val savesDir = (intent.getStringExtra(EXTRA_PORTHUB_SAVES_DIR)?.let { File(it) } ?: gameLibrary.savesDir(entry)).apply { mkdirs() }
+        // Always set, so one game's size doesn't stay for the next
+        val screen = resources.displayMetrics.let { maxOf(it.widthPixels, it.heightPixels) to minOf(it.widthPixels, it.heightPixels) }
+        runCatching { android.system.Os.setenv("PORTHUB_DISPLAY", if (intent.getBooleanExtra(EXTRA_PORTHUB_DISPLAY, false)) "${screen.first}x${screen.second}" else "", true) }
         intent.getStringExtra(EXTRA_PORTHUB_STEAM_ID)?.let { runCatching { android.system.Os.setenv("PORTHUB_STEAM_ID", it, true) } }
         if (!wadFile.exists()) {
             Log.e(TAG, "WAD file missing at $wadFile (library entry is stale)")
@@ -608,6 +611,8 @@ class GameActivity : ComponentActivity() {
         const val EXTRA_GAME_ID = "net.perfectdreams.butterscotch.android.EXTRA_GAME_ID"
         const val EXTRA_PORTHUB_SAVES_DIR = "porthub_saves_dir"
         const val EXTRA_PORTHUB_STEAM_ID = "porthub_steam_id"
+        /** PortHub: the game is told the device's screen size as the display's, for games that fit their picture to it. */
+        const val EXTRA_PORTHUB_DISPLAY = "porthub_display"
         /** PortHub: the controller drives the mouse, for games played with the mouse. */
         const val EXTRA_PORTHUB_PAD_MOUSE = "porthub_pad_mouse"
         /** PortHub: the keys and mouse buttons the controller presses, as [PadKeys] JSON. */

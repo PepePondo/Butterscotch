@@ -40,6 +40,7 @@ import kotlin.concurrent.thread
  *    layout files; id, opacity, label and trigger may be left out. Replaces the default layout for this game
  *    (a layout the player picked themselves is kept)
  *  - porthub_pad_mouse: the controller drives the mouse (optional), for games played with the mouse
+ *  - porthub_display: the game is told the device's screen size (optional), for games that fit their picture to it
  *  - porthub_pad_keys: the keys and mouse buttons the controller presses (optional), see [PadKeys]
  *
  * The first launch copies the game into Butterscotch's library like a normal import; later launches go straight
@@ -192,6 +193,7 @@ class PortHubLaunchActivity : Activity() {
                 .putExtra(GameActivity.EXTRA_PORTHUB_SAVES_DIR, saves.absolutePath)
                 .apply { steamId(saves)?.let { putExtra(GameActivity.EXTRA_PORTHUB_STEAM_ID, it) } }
                 .putExtra(GameActivity.EXTRA_PORTHUB_PAD_MOUSE, intent.getBooleanExtra(GameActivity.EXTRA_PORTHUB_PAD_MOUSE, false))
+                .putExtra(GameActivity.EXTRA_PORTHUB_DISPLAY, intent.getBooleanExtra(GameActivity.EXTRA_PORTHUB_DISPLAY, false))
                 .putExtra(GameActivity.EXTRA_PORTHUB_PAD_KEYS, intent.getStringExtra(GameActivity.EXTRA_PORTHUB_PAD_KEYS))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or if (same) Intent.FLAG_ACTIVITY_SINGLE_TOP else Intent.FLAG_ACTIVITY_CLEAR_TASK)
         )
