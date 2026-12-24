@@ -600,6 +600,16 @@ static void drawGMS1Backgrounds(Runner* runner, bool foreground) {
     float roomW = (float) runner->currentRoom->width;
     float roomH = (float) runner->currentRoom->height;
 
+    // Tiled backgrounds also fill the part of a view that reaches past the room's right or bottom edge
+    float tiledW = roomW, tiledH = roomH;
+    if (runner->viewsEnabled && runner->viewCurrent >= 0 && MAX_VIEWS > runner->viewCurrent) {
+        GMLCamera* camera = Runner_getCameraById(runner, runner->views[runner->viewCurrent].cameraId);
+        if (camera != nullptr) {
+            tiledW = fmaxf(roomW, camera->viewX + (float) camera->viewWidth);
+            tiledH = fmaxf(roomH, camera->viewY + (float) camera->viewHeight);
+        }
+    }
+
     repeat(8, i) {
         RuntimeBackground* bg = &runner->backgrounds[i];
         if (!bg->visible || bg->foreground != foreground) continue;
@@ -611,8 +621,8 @@ static void drawGMS1Backgrounds(Runner* runner, bool foreground) {
             runner,
             tpagIndex,
             bg->stretch,
-            roomW,
-            roomH,
+            !bg->stretch && bg->tileX ? tiledW : roomW,
+            !bg->stretch && bg->tileY ? tiledH : roomH,
             bg->tileX,
             bg->tileY,
             bg->x,

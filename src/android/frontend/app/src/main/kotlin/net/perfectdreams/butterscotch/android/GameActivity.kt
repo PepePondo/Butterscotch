@@ -116,7 +116,8 @@ class GameActivity : ComponentActivity() {
         // PortHub: saves in a shared folder it names (survives reinstalls; Steam Cloud saves land there)
         val savesDir = (intent.getStringExtra(EXTRA_PORTHUB_SAVES_DIR)?.let { File(it) } ?: gameLibrary.savesDir(entry)).apply { mkdirs() }
         // Always set, so one game's size doesn't stay for the next
-        val screen = resources.displayMetrics.let { maxOf(it.widthPixels, it.heightPixels) to minOf(it.widthPixels, it.heightPixels) }
+        @Suppress("DEPRECATION")
+        val screen = android.util.DisplayMetrics().also { windowManager.defaultDisplay.getRealMetrics(it) }.let { maxOf(it.widthPixels, it.heightPixels) to minOf(it.widthPixels, it.heightPixels) }
         runCatching { android.system.Os.setenv("PORTHUB_DISPLAY", if (intent.getBooleanExtra(EXTRA_PORTHUB_DISPLAY, false)) "${screen.first}x${screen.second}" else "", true) }
         intent.getStringExtra(EXTRA_PORTHUB_STEAM_ID)?.let { runCatching { android.system.Os.setenv("PORTHUB_STEAM_ID", it, true) } }
         if (!wadFile.exists()) {
