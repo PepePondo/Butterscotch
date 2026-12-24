@@ -282,13 +282,17 @@ static const BuiltinVarEntry BUILTIN_VAR_TABLE[] = {
     { "async_load", BUILTIN_VAR_ASYNC_LOAD },
     { "audio_bus_main", BUILTIN_VAR_AUDIO_BUS_MAIN },
     { "background_alpha", BUILTIN_VAR_BACKGROUND_ALPHA },
+    { "background_blend", BUILTIN_VAR_BACKGROUND_BLEND },
     { "background_color", BUILTIN_VAR_BACKGROUND_COLOR },
     { "background_colour", BUILTIN_VAR_BACKGROUND_COLOUR },
+    { "background_foreground", BUILTIN_VAR_BACKGROUND_FOREGROUND },
     { "background_height", BUILTIN_VAR_BACKGROUND_HEIGHT },
     { "background_hspeed", BUILTIN_VAR_BACKGROUND_HSPEED },
+    { "background_htiled", BUILTIN_VAR_BACKGROUND_HTILED },
     { "background_index", BUILTIN_VAR_BACKGROUND_INDEX },
     { "background_visible", BUILTIN_VAR_BACKGROUND_VISIBLE },
     { "background_vspeed", BUILTIN_VAR_BACKGROUND_VSPEED },
+    { "background_vtiled", BUILTIN_VAR_BACKGROUND_VTILED },
     { "background_width", BUILTIN_VAR_BACKGROUND_WIDTH },
     { "background_x", BUILTIN_VAR_BACKGROUND_X },
     { "background_xscale", BUILTIN_VAR_BACKGROUND_XSCALE },
@@ -1095,6 +1099,18 @@ RValue VMBuiltins_getVariable(VMContext* ctx, Instance* inst, int16_t builtinVar
         case BUILTIN_VAR_BACKGROUND_ALPHA:
             if (arrayIndex >= 0 && MAX_BACKGROUNDS > arrayIndex) return RValue_makeReal((GMLReal) runner->backgrounds[arrayIndex].alpha);
             return RValue_makeReal(1.0);
+        case BUILTIN_VAR_BACKGROUND_BLEND:
+            if (arrayIndex >= 0 && MAX_BACKGROUNDS > arrayIndex) return RValue_makeReal((GMLReal) runner->backgrounds[arrayIndex].blend);
+            return RValue_makeReal(16777215.0);
+        case BUILTIN_VAR_BACKGROUND_HTILED:
+            if (arrayIndex >= 0 && MAX_BACKGROUNDS > arrayIndex) return RValue_makeBool(runner->backgrounds[arrayIndex].tileX);
+            return RValue_makeBool(false);
+        case BUILTIN_VAR_BACKGROUND_VTILED:
+            if (arrayIndex >= 0 && MAX_BACKGROUNDS > arrayIndex) return RValue_makeBool(runner->backgrounds[arrayIndex].tileY);
+            return RValue_makeBool(false);
+        case BUILTIN_VAR_BACKGROUND_FOREGROUND:
+            if (arrayIndex >= 0 && MAX_BACKGROUNDS > arrayIndex) return RValue_makeBool(runner->backgrounds[arrayIndex].foreground);
+            return RValue_makeBool(false);
         case BUILTIN_VAR_BACKGROUND_COLOR:
         case BUILTIN_VAR_BACKGROUND_COLOUR:
             return RValue_makeReal((GMLReal) runner->backgroundColor);
@@ -1778,6 +1794,18 @@ void VMBuiltins_setVariable(VMContext* ctx, Instance* inst, int16_t builtinVarId
             return;
         case BUILTIN_VAR_BACKGROUND_ALPHA:
             if (arrayIndex >= 0 && MAX_BACKGROUNDS > arrayIndex) runner->backgrounds[arrayIndex].alpha = (float) RValue_toReal(val);
+            return;
+        case BUILTIN_VAR_BACKGROUND_BLEND:
+            if (arrayIndex >= 0 && MAX_BACKGROUNDS > arrayIndex) runner->backgrounds[arrayIndex].blend = RValue_toColour(val);
+            return;
+        case BUILTIN_VAR_BACKGROUND_HTILED:
+            if (arrayIndex >= 0 && MAX_BACKGROUNDS > arrayIndex) runner->backgrounds[arrayIndex].tileX = RValue_toBool(val);
+            return;
+        case BUILTIN_VAR_BACKGROUND_VTILED:
+            if (arrayIndex >= 0 && MAX_BACKGROUNDS > arrayIndex) runner->backgrounds[arrayIndex].tileY = RValue_toBool(val);
+            return;
+        case BUILTIN_VAR_BACKGROUND_FOREGROUND:
+            if (arrayIndex >= 0 && MAX_BACKGROUNDS > arrayIndex) runner->backgrounds[arrayIndex].foreground = RValue_toBool(val);
             return;
         case BUILTIN_VAR_BACKGROUND_COLOR:
         case BUILTIN_VAR_BACKGROUND_COLOUR:
@@ -9203,8 +9231,9 @@ static RValue builtin_ini_key_exists(VMContext* ctx, RValue* args, int32_t argCo
 // ===[ Text File Functions ]===
 
 static int32_t findFreeTextFileSlot(Runner* runner) {
-    repeat(MAX_OPEN_TEXT_FILES, i) {
-        if (!runner->openTextFiles[i].isOpen) return (int32_t) i;
+    // GameMaker counts file handles from 1, and games test for "handle > 0"
+    for (int32_t i = 1; MAX_OPEN_TEXT_FILES > i; i++) {
+        if (!runner->openTextFiles[i].isOpen) return i;
     }
     return -1;
 }

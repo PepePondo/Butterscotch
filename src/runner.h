@@ -175,6 +175,7 @@ typedef struct {
     float xScale, yScale;     // legacy background_xscale[]/background_yscale[] (default 1.0)
     bool stretch;
     float alpha;
+    uint32_t blend;           // background_blend[] (default white)
 } RuntimeBackground;
 
 typedef struct {
@@ -627,7 +628,7 @@ typedef struct Buffer_Vertex {
 } Buffer_Vertex;
 
 // Open text file handle for GML file_text_* functions
-#define MAX_OPEN_TEXT_FILES 32
+#define MAX_OPEN_TEXT_FILES 33
 typedef struct {
     char* content; // full file content (for read mode)
     char* writeBuffer; // accumulated text (for write mode)

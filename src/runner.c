@@ -621,7 +621,7 @@ static void drawGMS1Backgrounds(Runner* runner, bool foreground) {
             0.0f,
             bg->xScale,
             bg->yScale,
-            0xFFFFFF,
+            bg->blend,
             bg->alpha
         );
     }
@@ -1905,6 +1905,7 @@ static void initRoom(Runner* runner, int32_t roomIndex) {
         dst->yScale = 1.0f;
         dst->stretch = src->stretch;
         dst->alpha = 1.0f;
+        dst->blend = 0xFFFFFF;
     }
     }
 
