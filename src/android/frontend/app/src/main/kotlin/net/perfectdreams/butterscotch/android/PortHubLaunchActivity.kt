@@ -50,6 +50,7 @@ class PortHubLaunchActivity : Activity() {
     private lateinit var status: TextView
     private var askedForAccess = false
     private var working = false
+    private var portrait = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,7 +65,7 @@ class PortHubLaunchActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (working) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager() && !readable()) {
             if (askedForAccess) {
                 status.text = "Butterscotch needs All files access to read the game PortHub prepared.\n\nAllow it, then start the game from PortHub again."
                 askedForAccess = false
@@ -82,11 +83,11 @@ class PortHubLaunchActivity : Activity() {
             status.text = "No game given. Start this game from PortHub."
             return
         }
-        val gameDir = File(path).let { if (it.isAbsolute) it else File(Environment.getExternalStorageDirectory(), path) }
+        val gameDir = shared(path)
         working = true
         status.text = "Preparing the game…"
         thread(name = "porthub-launch") {
-            val result = runCatching { prepare(gameDir).also { id -> runCatching { applyLayout(id, gameDir) }.onFailure { Log.w(TAG, "Couldn't apply PortHub's layout", it) } } }
+            val result = runCatching { prepare(gameDir).also { id -> portrait = isPortrait(id); runCatching { applyLayout(id, gameDir) }.onFailure { Log.w(TAG, "Couldn't apply PortHub's layout", it) } } }
             runOnUiThread {
                 result.onSuccess { id -> launch(id, gameDir) }
                     .onFailure {
@@ -96,6 +97,24 @@ class PortHubLaunchActivity : Activity() {
                     }
             }
         }
+    }
+
+    private fun shared(path: String) = File(path).let { if (it.isAbsolute) it else File(Environment.getExternalStorageDirectory(), path) }
+
+    /** The game's folder can be used without All files access, like one in this app's own storage. */
+    private fun readable(): Boolean = intent.getStringExtra(EXTRA_GAME_PATH)?.takeIf { it.isNotBlank() }?.let { p ->
+        val dir = shared(p)
+        dir.canWrite() && GameImporter.WAD_FILENAMES.any { File(dir, it).canRead() }
+    } == true
+
+    /** Wide games start sideways: on a phone held upright their sides were cut off. */
+    private fun isPortrait(id: UUID): Boolean {
+        val library = Libraries.loadGameLibrary(applicationContext)
+        val wad = library.findById(id)?.let { library.wadPath(it) } ?: return false
+        val prefs = getSharedPreferences("porthub", MODE_PRIVATE)
+        val key = "portrait:$id:${wad.length()}:${wad.lastModified()}"
+        if (key !in prefs) prefs.edit().putBoolean(key, ParsedDataWin.parseLight(wad.absolutePath)?.use { it.portrait } == true).apply()
+        return prefs.getBoolean(key, false)
     }
 
     /** Returns the library entry id for [gameDir], importing or refreshing it first when needed. */
@@ -192,6 +211,7 @@ class PortHubLaunchActivity : Activity() {
                 .putExtra(GameActivity.EXTRA_GAME_ID, id.toString())
                 .putExtra(GameActivity.EXTRA_PORTHUB_SAVES_DIR, saves.absolutePath)
                 .apply { steamId(saves)?.let { putExtra(GameActivity.EXTRA_PORTHUB_STEAM_ID, it) } }
+                .putExtra(GameActivity.EXTRA_PORTHUB_LANDSCAPE, !portrait)
                 .putExtra(GameActivity.EXTRA_PORTHUB_PAD_MOUSE, intent.getBooleanExtra(GameActivity.EXTRA_PORTHUB_PAD_MOUSE, false))
                 .putExtra(GameActivity.EXTRA_PORTHUB_DISPLAY, intent.getBooleanExtra(GameActivity.EXTRA_PORTHUB_DISPLAY, false))
                 .putExtra(GameActivity.EXTRA_PORTHUB_PAD_KEYS, intent.getStringExtra(GameActivity.EXTRA_PORTHUB_PAD_KEYS))

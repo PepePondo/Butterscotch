@@ -60,6 +60,8 @@ object ButterscotchNative {
     external fun dataWinDisplayName(handle: Long): String?
     /** Returns -1 if the handle is 0. */
     external fun dataWinWadVersion(handle: Long): Int
+    /** PortHub: the game's window is taller than it's wide. */
+    external fun dataWinPortrait(handle: Long): Boolean
     external fun dataWinGmsVersion(handle: Long): String
     external fun dataWinDetectedGmsVersion(handle: Long): String
     external fun getRunningDataWinHandle(): Long

@@ -86,6 +86,9 @@ class GameActivity : ComponentActivity() {
         settingsStore = Libraries.loadSettingsStore(this.applicationContext)
         haptics = Haptics(this.applicationContext)
 
+        // PortHub: wide games are played sideways, either way up
+        if (intent.getBooleanExtra(EXTRA_PORTHUB_LANDSCAPE, false)) requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+
         // Keep the screen on while the game runs - matches the GLFW build's default behavior.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
@@ -614,6 +617,8 @@ class GameActivity : ComponentActivity() {
         const val EXTRA_PORTHUB_STEAM_ID = "porthub_steam_id"
         /** PortHub: the game is told the device's screen size as the display's, for games that fit their picture to it. */
         const val EXTRA_PORTHUB_DISPLAY = "porthub_display"
+        /** PortHub: the game's window is wider than it's tall. */
+        const val EXTRA_PORTHUB_LANDSCAPE = "porthub_landscape"
         /** PortHub: the controller drives the mouse, for games played with the mouse. */
         const val EXTRA_PORTHUB_PAD_MOUSE = "porthub_pad_mouse"
         /** PortHub: the keys and mouse buttons the controller presses, as [PadKeys] JSON. */

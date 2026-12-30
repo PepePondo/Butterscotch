@@ -257,6 +257,13 @@ JNIEXPORT jint JNICALL JNI_FN(dataWinWadVersion)(JNIEnv* env, MAYBE_UNUSED jclas
     return (jint) dataWin->gen8.wadVersion;
 }
 
+// PortHub: whether the game's window is taller than it's wide
+JNIEXPORT jboolean JNICALL JNI_FN(dataWinPortrait)(JNIEnv* env, MAYBE_UNUSED jclass cls, jlong handle) {
+    DataWin* dataWin = requireDataWin(env, handle);
+    if (dataWin == nullptr) return JNI_FALSE;
+    return dataWin->gen8.defaultWindowHeight > dataWin->gen8.defaultWindowWidth ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jstring JNICALL JNI_FN(dataWinGmsVersion)(JNIEnv* env, MAYBE_UNUSED jclass cls, jlong handle) {
     DataWin* dataWin = requireDataWin(env, handle);
     if (dataWin == nullptr) return nullptr;

@@ -22,6 +22,7 @@ class ParsedDataWin private constructor(private var handle: Long) : AutoCloseabl
     val name: String? get() = checkOpen().let { ButterscotchNative.dataWinName(handle) }
     val displayName: String? get() = checkOpen().let { ButterscotchNative.dataWinDisplayName(handle) }
     val wadVersion: Int get() = checkOpen().let { ButterscotchNative.dataWinWadVersion(handle) }
+    val portrait: Boolean get() = checkOpen().let { ButterscotchNative.dataWinPortrait(handle) }
 
     override fun close() {
         if (handle == 0L) return
