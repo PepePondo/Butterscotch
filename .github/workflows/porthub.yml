@@ -1,11 +1,16 @@
 # PortHub build of Butterscotch (GameMaker runner): opens games PortHub prepares in Internal storage/PortHub.
-# - Manual only (Actions > PortHub > Run workflow). Merges the original project's changes into the porthub branch;
-#   if the PortHub patch no longer merges cleanly, it opens an issue instead.
+# - Manual only (Actions > PortHub > Run workflow). With "merge" ticked it first merges the original project's changes into
+#   the porthub branch; if the PortHub patch no longer merges cleanly, it opens an issue instead.
 # - Builds a signed APK and publishes it as the latest release, which PortHub installs.
 name: PortHub
 
 on:
   workflow_dispatch:
+    inputs:
+      merge:
+        description: Merge the original project's changes first (test them before releasing)
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -35,6 +40,7 @@ jobs:
           fetch-depth: 0
 
       - name: Merge
+        if: inputs.merge
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
